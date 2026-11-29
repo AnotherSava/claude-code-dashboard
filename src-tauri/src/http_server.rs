@@ -584,9 +584,12 @@ async fn post_window(State(app): State<AppHandle>, headers: HeaderMap, Json(req)
             if id.trim().is_empty() {
                 return (StatusCode::BAD_REQUEST, Json(serde_json::json!({"ok": false, "reason": "empty_id"})));
             }
-            // The widget is revealed first: a history window is opened *from* a
-            // row, so a caller asking for one while the dashboard is hidden
-            // almost certainly wants to see both.
+            // The widget is revealed first, so a caller asking for a history
+            // window ends with both up where `hide_dashboard_with_history` is
+            // off. Where it is on (the default), `open_history` hides the widget
+            // again at once, so it flashes up, and because the reveal made it
+            // showing, closing the history window brings it back even where the
+            // caller had it hidden.
             crate::commands::reveal_main(&app);
             if let Err(e) = crate::commands::open_history(id.clone(), app.clone()) {
                 return (StatusCode::INTERNAL_SERVER_ERROR, Json(serde_json::json!({"ok": false, "reason": e})));

@@ -179,8 +179,9 @@ def main() -> int:
     try:
         dash.window(action="resize", label="history", width=args.width, height=height)
         # The widget is hidden only now, after the window is open: asking for a
-        # history window reveals the widget on purpose — one is opened *from* a
-        # row — so hiding it first would simply be undone.
+        # history window reveals the widget first, so hiding it beforehand would
+        # be undone. Under the default `hide_dashboard_with_history` the open
+        # hides it again anyway; this covers a config with that setting off.
         with dash.widget_hidden():
             dash.shot(dash.APP, out, title=title, settle_ms=SHOT_SETTLE_MS)
     finally:

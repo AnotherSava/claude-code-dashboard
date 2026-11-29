@@ -570,6 +570,21 @@ pub(crate) fn reveal(window: &WebviewWindow) -> Result<(), String> {
     window.set_focus().map_err(|e| e.to_string())
 }
 
+/// Whether a window is on screen, `None` where its visibility could not be read,
+/// so each caller states what an unreadable answer means for it.
+///
+/// A minimized window still reports itself visible — minimizing doesn't clear
+/// WS_VISIBLE — so the bare visibility check reads a widget some full-screen app
+/// had minimized as "already showing", and `toggle_main` would hide it, costing
+/// two tray clicks to get it back (the second one only revealing the icon, since
+/// `show()` alone doesn't un-minimize). Minimized counts as not showing.
+fn main_is_showing(window: &WebviewWindow) -> Option<bool> {
+    if crate::auto_resize::is_minimized(window) {
+        return Some(false);
+    }
+    window.is_visible().ok()
+}
+
 /// Show or hide the widget — the one implementation behind both entry points.
 ///
 /// This deliberately lives here rather than next to either caller, because there
@@ -581,13 +596,12 @@ pub(crate) fn toggle_main(app: &AppHandle) {
     let Some(window) = app.get_webview_window("main") else {
         return;
     };
-    // A minimized window still reports itself visible — minimizing doesn't clear
-    // WS_VISIBLE — so the bare visibility check reads a widget some full-screen
-    // app had minimized as "already showing" and hides it, costing two tray
-    // clicks to get it back (and the second one only revealing the icon, since
-    // `show()` alone doesn't un-minimize). Minimized counts as not showing.
-    let showing =
-        window.is_visible().unwrap_or(true) && !crate::auto_resize::is_minimized(&window);
+    // A visibility that could not be read counts as showing: the user asked
+    // for a toggle, and a hide is the answer a second click undoes.
+    let showing = main_is_showing(&window).unwrap_or(true);
+    // The user has taken the widget's visibility into their own hands, so a
+    // history window closing later must not undo it.
+    MAIN_HIDDEN_FOR_HISTORY.store(false, std::sync::atomic::Ordering::SeqCst);
     if showing {
         let _ = window.hide();
         // Carry the About modal with the dashboard — leaving it visible after
@@ -1050,8 +1064,51 @@ pub fn open_history(id: String, app: AppHandle) -> Result<(), String> {
         }
         window.show().map_err(|e| e.to_string())?;
         window.set_focus().map_err(|e| e.to_string())?;
+        hide_main_for_history(&app);
     }
     Ok(())
+}
+
+/// Whether the dashboard is hidden because the history window opened, so
+/// `history_closed` brings back only a dashboard this hid, never one the user
+/// had hidden to the tray themselves. `toggle_main` clears it, and nothing else
+/// does: a show or hide through `POST /api/window` or the tray's setup
+/// instructions while the history window is open leaves it set, so closing that
+/// window then runs `reveal` on a dashboard already showing, which only moves
+/// focus to it.
+static MAIN_HIDDEN_FOR_HISTORY: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+
+/// Hide the dashboard behind an opening history window, where
+/// `hide_dashboard_with_history` asks for it and the dashboard is showing.
+fn hide_main_for_history(app: &AppHandle) {
+    if !app.try_state::<crate::config::ConfigState>().is_some_and(|cfg| cfg.snapshot().hide_dashboard_with_history) {
+        return;
+    }
+    let Some(main) = app.get_webview_window("main") else { return };
+    // An unreadable visibility leaves the dashboard alone: this hide is one the
+    // user did not ask for.
+    if main_is_showing(&main).unwrap_or(false) && main.hide().is_ok() {
+        MAIN_HIDDEN_FOR_HISTORY.store(true, std::sync::atomic::Ordering::SeqCst);
+    }
+}
+
+/// Bring back a dashboard `hide_main_for_history` hid, where
+/// `show_dashboard_after_history` asks for it. Called from every path that
+/// hides the history window: `close_window`, `hide_history` and the window's
+/// own close button in `lib.rs`. The record is cleared either way, so a
+/// dashboard left hidden here is the user's to bring back from the tray.
+pub(crate) fn history_closed(app: &AppHandle) {
+    if !MAIN_HIDDEN_FOR_HISTORY.swap(false, std::sync::atomic::Ordering::SeqCst) {
+        return;
+    }
+    if !app.try_state::<crate::config::ConfigState>().is_some_and(|cfg| cfg.snapshot().show_dashboard_after_history) {
+        return;
+    }
+    if let Some(main) = app.get_webview_window("main") {
+        if let Err(e) = reveal(&main) {
+            tracing::warn!(error = %e, "history_closed: reveal failed");
+        }
+    }
 }
 
 pub struct HistoryTarget(pub std::sync::Mutex<Option<String>>);
@@ -1073,6 +1130,7 @@ pub fn close_window(window: WebviewWindow) -> Result<(), String> {
     if window.label() == "history" {
         let _ = window.emit("history_hidden", ());
         mark_history_target_read(window.app_handle());
+        history_closed(window.app_handle());
     }
     Ok(())
 }
@@ -1085,6 +1143,7 @@ pub fn hide_history(app: AppHandle) -> Result<(), String> {
         let _ = window.emit("history_hidden", ());
     }
     mark_history_target_read(&app);
+    history_closed(&app);
     Ok(())
 }
 

@@ -367,6 +367,7 @@ pub fn run() {
                         save_history_position_if_enabled(window);
                         let _ = window.hide();
                         let _ = window.emit("history_hidden", ());
+                        commands::history_closed(window.app_handle());
                     }
                     "about" => {
                         // About is informational — keep it alive across opens

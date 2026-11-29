@@ -62,6 +62,12 @@ pub struct Config {
     /// edge fixed; None leaves the window manually sized.
     pub auto_resize: AutoResize,
     pub history_font_size: HistoryFontSize,
+    /// Hide the dashboard when the history window opens
+    /// (`commands::open_history`).
+    pub hide_dashboard_with_history: bool,
+    /// Bring back a dashboard `hide_dashboard_with_history` hid once the
+    /// history window closes (`commands::history_closed`).
+    pub show_dashboard_after_history: bool,
     pub history_window_position: Option<WindowPosition>,
     /// Whether the history window was maximized when last closed. Persisted
     /// separately from `history_window_position` because a maximized window's
@@ -819,6 +825,8 @@ impl Default for Config {
             limit_bar_segments: 16,
             auto_resize: AutoResize::None,
             history_font_size: HistoryFontSize::Regular,
+            hide_dashboard_with_history: true,
+            show_dashboard_after_history: true,
             history_window_position: None,
             history_window_maximized: false,
             start_minimized: false,

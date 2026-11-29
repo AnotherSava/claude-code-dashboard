@@ -24,6 +24,8 @@ const MENU_HIST_FONT_SMALL: &str = "hist_font_small";
 const MENU_HIST_FONT_REGULAR: &str = "hist_font_regular";
 const MENU_HIST_FONT_LARGE: &str = "hist_font_large";
 const MENU_HIST_FONT_LARGEST: &str = "hist_font_largest";
+const MENU_HIDE_WITH_HISTORY: &str = "hide_with_history";
+const MENU_SHOW_AFTER_HISTORY: &str = "show_after_history";
 const MENU_TRAY_BADGE_NONE: &str = "tray_badge_none";
 const MENU_TRAY_BADGE_5H_LIGHT: &str = "tray_badge_5h_light";
 const MENU_TRAY_BADGE_7D_LIGHT: &str = "tray_badge_7d_light";
@@ -103,8 +105,10 @@ const IDLE_AWAKE: ConfigCheck = ConfigCheck { handle: |h| &h.idle_awake, get: |c
 const CONTEXT_ALERT: ConfigCheck = ConfigCheck { handle: |h| &h.context_alert, get: |c| c.tray_context_alert_enabled, set: |c, v| c.tray_context_alert_enabled = v };
 const HIGH_ALERT: ConfigCheck = ConfigCheck { handle: |h| &h.high_alert, get: |c| c.high_alert, set: |c, v| c.high_alert = v };
 const GROUP_BY_HOST: ConfigCheck = ConfigCheck { handle: |h| &h.group_by_host, get: |c| c.group_by_host, set: |c, v| c.group_by_host = v };
+const HIDE_WITH_HISTORY: ConfigCheck = ConfigCheck { handle: |h| &h.hide_with_history, get: |c| c.hide_dashboard_with_history, set: |c, v| c.hide_dashboard_with_history = v };
+const SHOW_AFTER_HISTORY: ConfigCheck = ConfigCheck { handle: |h| &h.show_after_history, get: |c| c.show_dashboard_after_history, set: |c, v| c.show_dashboard_after_history = v };
 
-const CONFIG_CHECKS: [ConfigCheck; 8] = [ALWAYS_ON_TOP, SAVE_POSITION, TERMINAL_TITLES, COMPACT_MODE, IDLE_AWAKE, CONTEXT_ALERT, HIGH_ALERT, GROUP_BY_HOST];
+const CONFIG_CHECKS: [ConfigCheck; 10] = [ALWAYS_ON_TOP, SAVE_POSITION, TERMINAL_TITLES, COMPACT_MODE, IDLE_AWAKE, CONTEXT_ALERT, HIGH_ALERT, GROUP_BY_HOST, HIDE_WITH_HISTORY, SHOW_AFTER_HISTORY];
 
 /// Write `value` into the check's config field, persist it, tick the tray item
 /// and tell the frontend. The tick is set here rather than left to
@@ -148,6 +152,8 @@ pub struct TrayHandles {
     pub hist_font_regular: CheckMenuItem<Wry>,
     pub hist_font_large: CheckMenuItem<Wry>,
     pub hist_font_largest: CheckMenuItem<Wry>,
+    pub hide_with_history: CheckMenuItem<Wry>,
+    pub show_after_history: CheckMenuItem<Wry>,
     pub tray_badge_none: CheckMenuItem<Wry>,
     pub tray_badge_5h_light: CheckMenuItem<Wry>,
     pub tray_badge_7d_light: CheckMenuItem<Wry>,
@@ -247,8 +253,19 @@ pub fn setup(app: &AppHandle) -> tauri::Result<()> {
     let hist_font_regular = CheckMenuItem::with_id(app, MENU_HIST_FONT_REGULAR, "Regular", true, hist_font_initial == HistoryFontSize::Regular, None::<&str>)?;
     let hist_font_large = CheckMenuItem::with_id(app, MENU_HIST_FONT_LARGE, "Large", true, hist_font_initial == HistoryFontSize::Large, None::<&str>)?;
     let hist_font_largest = CheckMenuItem::with_id(app, MENU_HIST_FONT_LARGEST, "Largest", true, hist_font_initial == HistoryFontSize::Largest, None::<&str>)?;
-    let hist_font_submenu = SubmenuBuilder::new(app, "History font size")
+    let hist_font_submenu = SubmenuBuilder::new(app, "Font size")
         .items(&[&hist_font_smallest, &hist_font_small, &hist_font_regular, &hist_font_large, &hist_font_largest])
+        .build()?;
+    let hide_with_history = CheckMenuItem::with_id(
+        app, MENU_HIDE_WITH_HISTORY, "Hide dashboard while open", true, (HIDE_WITH_HISTORY.get)(&cfg_initial), None::<&str>,
+    )?;
+    let show_after_history = CheckMenuItem::with_id(
+        app, MENU_SHOW_AFTER_HISTORY, "Show dashboard after closing", true, (SHOW_AFTER_HISTORY.get)(&cfg_initial), None::<&str>,
+    )?;
+    let history_submenu = SubmenuBuilder::new(app, "History window")
+        .item(&hist_font_submenu)
+        .item(&hide_with_history)
+        .item(&show_after_history)
         .build()?;
 
     let tray_badge_initial = app
@@ -344,7 +361,7 @@ pub fn setup(app: &AppHandle) -> tauri::Result<()> {
         &autostart_submenu,
         &auto_resize_submenu,
         &sort_submenu,
-        &hist_font_submenu,
+        &history_submenu,
         &tray_badge_submenu,
     ];
     if cfg!(target_os = "macos") {
@@ -379,6 +396,8 @@ pub fn setup(app: &AppHandle) -> tauri::Result<()> {
         hist_font_regular: hist_font_regular.clone(),
         hist_font_large: hist_font_large.clone(),
         hist_font_largest: hist_font_largest.clone(),
+        hide_with_history: hide_with_history.clone(),
+        show_after_history: show_after_history.clone(),
         tray_badge_none: tray_badge_none.clone(),
         tray_badge_5h_light: tray_badge_5h_light.clone(),
         tray_badge_7d_light: tray_badge_7d_light.clone(),
@@ -464,6 +483,12 @@ fn handle_menu_event(app: &AppHandle, id: &str) {
         MENU_HIST_FONT_REGULAR => select_history_font_size(app, HistoryFontSize::Regular),
         MENU_HIST_FONT_LARGE => select_history_font_size(app, HistoryFontSize::Large),
         MENU_HIST_FONT_LARGEST => select_history_font_size(app, HistoryFontSize::Largest),
+        MENU_HIDE_WITH_HISTORY => {
+            toggle_config_check(app, HIDE_WITH_HISTORY);
+        }
+        MENU_SHOW_AFTER_HISTORY => {
+            toggle_config_check(app, SHOW_AFTER_HISTORY);
+        }
         MENU_TRAY_BADGE_NONE => select_tray_badge(app, TrayBadge::None),
         MENU_TRAY_BADGE_5H_LIGHT => select_tray_badge(app, TrayBadge::FiveHourLight),
         MENU_TRAY_BADGE_7D_LIGHT => select_tray_badge(app, TrayBadge::SevenDayLight),

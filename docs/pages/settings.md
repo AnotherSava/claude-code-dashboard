@@ -28,7 +28,7 @@ Right-click the tray icon for the controls you reach for most.
 - **On system start** — launch at login: off, open the window, or start hidden in the tray.
 - **Auto resize** — fit the window height to its content, growing upward or downward. The widget owns its height while this is on, so dragging its top or bottom edge does nothing; the sides still resize the width.
 - **Sort sessions** — list the rows by their latest status change, newest first, or by name. **Group by host** puts this machine's sessions first and each synced machine's after them, machine by machine in name order.
-- **History font size** — pick one of five sizes for the history window.
+- **History window** — pick one of five font sizes for the history window, choose whether opening it hides the dashboard, and whether closing it brings the dashboard back (both on by default).
 - **Tray usage badge** — show the 5-hour or 7-day usage on the tray icon, as the recolored traffic light or a number (or none).
 - **Keep awake while working** (macOS) — stop the Mac's idle timer sleeping it while an agent is still working (on by default). Holds off only the idle timer, so the screen still sleeps and closing the lid still works as usual. See [Features](features#keeping-the-mac-awake-while-an-agent-works).
 - **Keep awake with lid closed** (macOS) — stop the Mac sleeping when you shut the lid while an agent is still working: off, only on battery, or always, plus a **Start now** button that holds once regardless. The title shows how long a hold lasts, and the first time you use it you're asked for your password. See [Features](features#keeping-the-mac-awake-with-the-lid-closed).
@@ -47,6 +47,8 @@ Every field is optional — omit one and the built-in default applies. A complet
 {
   "always_on_top": true,
   "history_font_size": "regular",
+  "hide_dashboard_with_history": true,
+  "show_dashboard_after_history": true,
   "intensity_axis_max_tokens": 1000000,
   "intensity_halving_drop": 0.25,
   "intensity_doubling_drop": 0.5,
@@ -136,6 +138,8 @@ Set autostart through the tray's **On system start** submenu — it writes both 
 
 - `always_on_top` — keep the widget above other windows.
 - `history_font_size` — history-window text size, one of `"smallest"`, `"small"`, `"regular"`, `"large"`, `"largest"`.
+- `hide_dashboard_with_history` — hide the dashboard when the history window opens.
+- `show_dashboard_after_history` — bring the dashboard back when the history window closes, if opening it hid the dashboard. A dashboard you hid to the tray yourself stays hidden.
 - `intensity_axis_max_tokens` — how many tokens in a 10-minute slice make a half-height bar in the [Work intensity](features#work-intensity) chart. Shorter and taller bars follow `intensity_halving_drop` and `intensity_doubling_drop`, and no bar ever runs off the top. Lower it to give ordinary work more of the height; raise it to spread the peaks further apart. `null` or `0` restores the default.
 - `intensity_halving_drop` — how steep that chart's scale is below the half-height value: the share of its height a bar loses each time its token count halves. At `0.5` half the tokens draw half as tall; smaller values make quiet slices stand out more. Anything not strictly between 0 and 1, or `null`, restores the default.
 - `intensity_doubling_drop` — the same above it: the share of the remaining gap to the top a bar closes each time its token count doubles. Smaller values keep busy slices further from the top. Anything not strictly between 0 and 1, or `null`, restores the default.

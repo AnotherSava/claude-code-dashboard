@@ -131,6 +131,8 @@ export interface Config {
   limit_bar_segments: number
   auto_resize: AutoResize
   history_font_size: HistoryFontSize
+  hide_dashboard_with_history: boolean
+  show_dashboard_after_history: boolean
   intensity_axis_max_tokens: number | null
   intensity_halving_drop: number | null
   intensity_doubling_drop: number | null
