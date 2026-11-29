@@ -12,4 +12,4 @@ Agreed during the terminal tab titles feature (2026-06-04), deliberately deferre
 
 **Why:** these are design decisions and known gaps not visible in the code; the feature looks "done" but has agreed next steps.
 
-**How to apply:** when the user revisits terminal titles or the yes-button idea, start from these mechanisms instead of re-deriving them. See [[debug-console-titles-tool-consoles]] for the verification trap. (macOS support shipped 2026-06-04: hook reports the ancestor pid chain, `push_title`'s unix arm resolves the controlling tty via `ps -o tty=` and writes an OSC 0 escape.)
+**How to apply:** when the user revisits terminal titles or the yes-button idea, start from these mechanisms instead of re-deriving them. See [[debug-console-titles-tool-consoles]] for the verification trap. (macOS support shipped 2026-06-04: hook reports the ancestor pid chain, the macOS adapter's title write (`terminals::tty`) resolves the controlling tty via `ps -o tty=` and writes an OSC 0 escape.)

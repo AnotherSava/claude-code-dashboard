@@ -60,6 +60,7 @@ Running `npm run dev` on its own starts Vite with no port settled, so it refuses
 - `npm run tauri icon <path/to/1024.png>` — regenerate the Windows / macOS icon set from a source PNG.
 - `cargo test --manifest-path src-tauri/Cargo.toml --lib` — Rust unit tests (state machine, transcript parser, merge policy, Claude adapter, label policy).
 - `RUSTFLAGS="-D warnings" cargo check --manifest-path src-tauri/Cargo.toml --all-targets` — compile every target, in both configurations, with warnings as errors. The test run above sees only the test cfg, and `--lib --tests` never performs the bin's plain build, so this is the only command that catches an item in `src/main.rs` that is live under `cfg(test)` and dead without it.
+- `cargo clippy --manifest-path src-tauri/Cargo.toml --all-targets -- -D warnings` — clippy with warnings as errors. The lints this crate turns off are listed with their reasons under `[lints.clippy]` in `src-tauri/Cargo.toml`. CI runs the newest stable clippy, so after a toolchain release it can report lints an older local toolchain does not have; `rustup update` brings the two back in line.
 - `bash .claude/commit-checks.sh` — everything CI will run, in CI's order, in under half a minute on a warm cargo cache, plus the checks that read files under `~/.claude/` and so cannot run on a runner at all: the conventions checker, and an assertion that the shared scripts the screenshot capture shells out to still resolve — by path, and on Windows also by the function and parameter names the captures call. Without a `~/.claude` tree those checks print NOT COVERED instead of failing, so the gate runs in a clone that has no dotfiles. It ends with a notice rather than a check: the wire-shape arm exits 0 whatever it finds, and warns when the change set adds a serialized field to `http_server.rs` or `sync.rs`, because `peer_relay.py`, the capture scripts and the other machine's dashboard go on reading the old shape until this machine deploys. Run it before committing.
 
 The dev profile carries line tables rather than full DWARF (`[profile.dev]` in `src-tauri/Cargo.toml`, with dependencies at `debug = 0`), and that profile is what `cargo check`, `cargo test --lib` and rust-analyzer all build. A backtrace still names its files and lines; what goes is variable and type inspection in a debugger, which nothing here depends on. Full DWARF was 82.8% of the bytes of every object file in the graph and had taken `target/debug` to 38 GB.
@@ -155,6 +156,8 @@ Under the repo root `claude-code-dashboard/`:
       - `composer.rs` — where Claude Code's composer sits on a screen of text, and the allowlisted `Command` (`/clear`, `/exit`) typed into it by `type_command`, shared by every close and by `POST /api/session/command`, and the wait for the agent to leave after `/exit` that comes before a tab is closed
       - `windows.rs` / `wt_tabs.rs` — Windows Terminal and the Windows console, and the UI Automation read of what a tab really holds
       - `composite.rs` — presents several terminals on one platform as one adapter
+      - `console.rs` — reads and writes a Windows session's console title, the title every Windows terminal renders
+      - `tty.rs` — writes a macOS session's title as an OSC 0 escape to its controlling tty
       - `labels.rs` — writes each row's task into a terminal's own per-session context line
       - `stale_check.rs` — catches a tab that has stopped following its session
       - `snapshot_watch.rs` / `window_files.rs` — the directory watch and per-window bookkeeping two adapters share
@@ -169,7 +172,7 @@ Under the repo root `claude-code-dashboard/`:
 - `integrations/open-dev-server.py` — agterm-chord helper that opens the newest dev server the session shows as an overlay through `GET /api/dev-server`, at `localhost` or at the other machine's published tailnet address, or hides and shows the session's page overlay
 - `docs/` — this site
 - `.github/workflows/`
-  - `build.yml` — CI: check + `cargo check --all-targets` with warnings denied + cargo test + frontend build on push/PR (Windows + macOS matrix)
+  - `build.yml` — CI: check + `cargo check --all-targets` with warnings denied + clippy + cargo test + frontend build on push/PR (Windows + macOS matrix)
   - `release.yml` — CI: build NSIS + DMG installers on tag push (Windows + macOS matrix)
   - `notify-tap.yml` — CI: on a published release, tells the `AnotherSava/homebrew-tap` repo to bump its cask to the new version
 
