@@ -26,7 +26,7 @@
 
 #![cfg(any(target_os = "macos", test))]
 
-use super::{LabelBudget, LabelTarget, Tint, TintColour, TintOn};
+use super::{LabelBudget, LabelTarget, Tint, TintOn, TintSurfaces};
 use crate::workspace_memory::LastWorkspace;
 
 /// The longest context agterm accepts, in UTF-8 bytes (`Session.contextByteLimit`).
@@ -88,8 +88,8 @@ fn at_least(version: &str, since: (u32, u32, u32)) -> bool {
 /// Mac that is the local override else the origin's mirrored context, so it can
 /// be a value this dashboard never wrote.
 ///
-/// `tint` is read from the tree's `tint` and `tintOn`, and `attached_remote`
-/// from what runs in the session ([`attached_name`]).
+/// `tint` is read from the tree's `tint` and `tintOn` ([`Tint::from_node`]),
+/// and `attached_remote` from what runs in the session ([`attached_name`]).
 pub(crate) fn targets_from(window: &str, sessions: &[serde_json::Value]) -> Vec<LabelTarget> {
     sessions
         .iter()
@@ -100,7 +100,8 @@ pub(crate) fn targets_from(window: &str, sessions: &[serde_json::Value]) -> Vec<
                 title: s.get("title").and_then(serde_json::Value::as_str).map(str::to_string),
                 context: s.get("context").and_then(serde_json::Value::as_str).map(str::to_string),
                 budget: LabelBudget::Utf8Bytes(CONTEXT_MAX_UTF8),
-                tint: tint_of(s),
+                tint: Tint::from_node(s),
+                tint_surfaces: TintSurfaces::IconAndName,
                 attached_remote: attached_name(s).is_some(),
             })
         })
@@ -349,29 +350,13 @@ pub(crate) fn attached_name(node: &serde_json::Value) -> Option<String> {
     words.windows(2).find(|w| ATTACH_MARKERS.iter().any(|m| w[0].ends_with(m))).map(|w| w[1].to_string())
 }
 
-/// A session node's row tint, from the tree's `tint` (a colour name) and
-/// `tintOn` (`["icon"]`, `["name"]` or both). `None` with no tint, and for a
-/// colour or placement this build does not know, which `tints::plan` then
-/// rewrites to what it wants.
-pub(crate) fn tint_of(node: &serde_json::Value) -> Option<Tint> {
-    let colour = serde_json::from_value::<TintColour>(node.get("tint")?.clone()).ok()?;
-    let parts: Vec<&str> = node.get("tintOn")?.as_array()?.iter().filter_map(serde_json::Value::as_str).collect();
-    let on = match (parts.contains(&"icon"), parts.contains(&"name")) {
-        (true, true) => TintOn::IconAndName,
-        (true, false) => TintOn::Icon,
-        (false, true) => TintOn::Name,
-        (false, false) => return None,
-    };
-    Some(Tint { colour, on })
-}
-
 /// The argv that sets (`Some`) or clears `session`'s row tint in `window`.
 /// agterm refuses a placement beside `clear`, so a clear carries none.
 pub(crate) fn tint_argv(window: &str, session: &str, tint: Option<&Tint>) -> Vec<String> {
     let mut argv: Vec<String> = vec!["session".into(), "tint".into()];
     match tint {
         Some(t) => {
-            let colour = serde_json::to_value(t.colour).ok().and_then(|v| v.as_str().map(str::to_string)).unwrap_or_default();
+            let colour = t.colour.word();
             let on = match t.on {
                 TintOn::Icon => "icon",
                 TintOn::Name => "name",
@@ -437,6 +422,7 @@ pub(crate) fn placement_argv(placement: &Placement) -> Vec<String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::terminals::TintColour;
 
     fn last(name: &str) -> LastWorkspace {
         LastWorkspace { window: "W".into(), workspace: "S1".into(), name: name.into() }
@@ -675,8 +661,8 @@ mod tests {
 
     #[test]
     fn an_unknown_tint_colour_reads_as_none() {
-        assert_eq!(tint_of(&serde_json::json!({ "tint": "teal", "tintOn": ["name"] })), None);
-        assert_eq!(tint_of(&serde_json::json!({ "tint": "purple", "tintOn": [] })), None);
+        assert_eq!(Tint::from_node(&serde_json::json!({ "tint": "teal", "tintOn": ["name"] })), None);
+        assert_eq!(Tint::from_node(&serde_json::json!({ "tint": "purple", "tintOn": [] })), None);
     }
 
     #[test]

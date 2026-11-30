@@ -1024,7 +1024,8 @@ pub trait TerminalAdapter: Send {
 
     /// Whether this terminal can tint a session's sidebar row at all, with
     /// [`can_label`](Self::can_label)'s three answers and for its reason: agterm
-    /// answers from its version, which needs its control socket. `tints` writes
+    /// answers from its version, which needs its control socket, and agwinterm
+    /// from a probe of its pipe. `tints` writes
     /// nothing until this is `Some(true)`, and asks again while it is `None`.
     /// A terminal that tints reports each session's tint on
     /// [`LabelTarget::tint`].
@@ -1323,6 +1324,9 @@ pub struct LabelTarget {
     /// The session's row tint, or `None` where it has none or the terminal
     /// tints nothing ([`TerminalAdapter::can_tint`]).
     pub tint: Option<Tint>,
+    /// Which parts of the row this terminal can paint, which `tints::plan`
+    /// folds a wanted tint through before comparing it with [`Self::tint`].
+    pub tint_surfaces: TintSurfaces,
     /// Whether the session runs the claude repo's attach onto a session another
     /// machine hosts — a `⇄` tab — read off what runs in it, which is there from
     /// the tab's first moment, unlike the badged title that names its row.
@@ -1351,12 +1355,68 @@ pub enum TintOn {
     IconAndName,
 }
 
+/// Which parts of a session's row a terminal can tint. agterm paints the icon,
+/// the name or both; agwinterm only the name, since its icon lane belongs to
+/// the flag marker and the status dot, and it refuses `--on icon`.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum TintSurfaces {
+    /// Only agterm reports it, so a Windows build constructs it in tests alone.
+    #[cfg_attr(not(target_os = "macos"), allow(dead_code))]
+    IconAndName,
+    NameOnly,
+}
+
+impl TintSurfaces {
+    /// `tint` as this terminal would show it and read it back: a terminal that
+    /// paints only the name shows every placement as the name, so a tint asked
+    /// for on the icon is written to the name rather than not at all.
+    pub fn shown(self, tint: Tint) -> Tint {
+        match self {
+            Self::IconAndName => tint,
+            Self::NameOnly => Tint { on: TintOn::Name, ..tint },
+        }
+    }
+}
+
 /// One session row tint, as `config.tab_tints` states it and a terminal
 /// reports it.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub struct Tint {
     pub colour: TintColour,
     pub on: TintOn,
+}
+
+/// `dead_code` is allowed where no adapter tints, as on [`LabelTarget`].
+#[cfg_attr(not(any(target_os = "macos", target_os = "windows")), allow(dead_code))]
+impl Tint {
+    /// A session node's row tint, from a `tree --json` node's `tint` (a colour
+    /// name) and `tintOn`, which agterm reports as an array (`["icon"]`,
+    /// `["name"]` or both) and agwinterm as the single string `"name"`. `None`
+    /// with no tint, and for a colour or placement this build does not know (a
+    /// hand-set `#rrggbb` among them), which `tints::plan` then rewrites to
+    /// what it wants.
+    pub(crate) fn from_node(node: &serde_json::Value) -> Option<Tint> {
+        let colour = serde_json::from_value::<TintColour>(node.get("tint")?.clone()).ok()?;
+        let parts: Vec<&str> = match node.get("tintOn")? {
+            serde_json::Value::String(one) => vec![one.as_str()],
+            many => many.as_array()?.iter().filter_map(serde_json::Value::as_str).collect(),
+        };
+        let on = match (parts.contains(&"icon"), parts.contains(&"name")) {
+            (true, true) => TintOn::IconAndName,
+            (true, false) => TintOn::Icon,
+            (false, true) => TintOn::Name,
+            (false, false) => return None,
+        };
+        Some(Tint { colour, on })
+    }
+}
+
+#[cfg_attr(not(any(target_os = "macos", target_os = "windows")), allow(dead_code))]
+impl TintColour {
+    /// The word both terminals' `session tint` verb takes for this colour.
+    pub(crate) fn word(self) -> String {
+        serde_json::to_value(self).ok().and_then(|v| v.as_str().map(str::to_string)).unwrap_or_default()
+    }
 }
 
 /// One session [`TerminalAdapter::close_targets`] reports.

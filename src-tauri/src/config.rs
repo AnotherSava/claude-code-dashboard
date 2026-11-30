@@ -257,7 +257,7 @@ pub struct Config {
     /// stays reachable through cmd+shift+r.
     pub remote_attach_script: Option<String>,
     /// The sidebar-row tints this dashboard gives terminal sessions on this
-    /// machine, written by `terminals::tints` (agterm today). Each machine
+    /// machine, written by `terminals::tints` (agterm and agwinterm). Each machine
     /// tints the tabs it shows from its own copy, a `⇄` tab rendering another
     /// machine's session included.
     pub tab_tints: TabTints,

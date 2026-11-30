@@ -1,6 +1,6 @@
 ---
 name: tab_tint_ownership
-description: The dashboard owns every agent tab's and ⇄ tab's agterm row tint (model over remote), per machine from tab_tints; attach.sh's tint is retired
+description: The dashboard owns every agent tab's and ⇄ tab's agterm/agwinterm row tint (model over remote), per machine from tab_tints; attach.sh's tint is retired
 metadata:
   type: project
 ---
@@ -14,6 +14,9 @@ goal. The dashboard reads no config of the claude repo for this.
 The claude repo's `attach.sh` tint block and its `REMOTE_TINT_*` keys are retired by that repo's session once the Mac
 dashboard is deployed with the tint; until then both write the same gray. The `⇄` title badge stays owned by the
 claude repo's `lib.sh`/`attach.sh` for now; moving it here is a separate open idea in the memo backlog.
+
+Since 2026-11-29 the same rule reaches agwinterm on Windows, through its fork's `session.tint`, which colours only the
+session name, so `icon`/`icon_and_name` placements land on the name there.
 
 **Why:** the Mac dashboard is the only process on the Mac that learns a Windows-hosted session's model (over sync),
 and one owner keeps the precedence rule in one place.

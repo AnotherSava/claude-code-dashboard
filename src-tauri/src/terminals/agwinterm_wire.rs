@@ -13,7 +13,7 @@
 
 use serde_json::{json, Value};
 
-use super::{LabelBudget, LabelTarget};
+use super::{LabelBudget, LabelTarget, Tint, TintSurfaces};
 
 /// Where agwinterm listens when nothing says otherwise: a release build's pipe.
 pub const DEFAULT_PIPE: &str = r"\\.\pipe\agwinterm";
@@ -50,6 +50,28 @@ pub fn tree_req(window: &str) -> String {
 /// reads the text from `args.context`.
 pub fn context_req(window: &str, target: &str, text: &str) -> String {
     json!({ "cmd": "session.context", "target": target, "window": window, "args": { "context": text } }).to_string()
+}
+
+/// `session tint`: colour the session's name in the sidebar, or `clear` it
+/// (`None`). Only the name: agwinterm refuses `--on icon`, so the placement is
+/// never sent and the tint lands on its one surface, `name`.
+pub fn tint_req(window: &str, target: &str, tint: Option<&Tint>) -> String {
+    let colour = tint.map_or_else(|| "clear".to_string(), |t| t.colour.word());
+    json!({ "cmd": "session.tint", "target": target, "window": window, "args": { "tint": colour } }).to_string()
+}
+
+/// A request [`tint_probe_refusal`] reads to tell whether this agwinterm has
+/// `session.tint` at all: a colour no build accepts, which a build with the
+/// verb refuses before resolving a session, changing nothing.
+pub fn tint_probe_req() -> String {
+    json!({ "cmd": "session.tint", "args": { "tint": "-" } }).to_string()
+}
+
+/// Whether the refusal [`tint_probe_req`] drew means the verb exists. An
+/// agwinterm without it answers `unknown command 'session.tint'`; one with it
+/// refuses the colour.
+pub fn tint_probe_refusal(error: &str) -> bool {
+    !error.starts_with("unknown command")
 }
 
 /// `session context --clear`.
@@ -158,6 +180,9 @@ pub struct AgSession {
     pub title: Option<String>,
     /// `None` when unset.
     pub context: Option<String>,
+    /// The sidebar name's tint, `None` when untinted or a colour this build
+    /// does not know ([`Tint::from_node`]).
+    pub tint: Option<Tint>,
 }
 
 /// Every session in a `tree` result, across its workspaces.
@@ -169,7 +194,7 @@ pub fn parse_tree(result: &Value) -> Vec<AgSession> {
 
 fn parse_session(node: &Value) -> Option<AgSession> {
     let text = |key: &str| node.get(key).and_then(Value::as_str).map(str::to_string);
-    Some(AgSession { target: text("id")?, title: text("title"), context: text("context") })
+    Some(AgSession { target: text("id")?, title: text("title"), context: text("context"), tint: Tint::from_node(node) })
 }
 
 /// The window agwinterm says is frontmost, from a `window.list` result: the open
@@ -384,7 +409,7 @@ pub fn composer_text(styled: &Value) -> Option<String> {
 /// `"{window}/{session}"`, so a write carries both halves of the address and
 /// never resolves a session by its name.
 pub fn targets_from(window: &str, sessions: &[AgSession]) -> Vec<LabelTarget> {
-    sessions.iter().map(|s| LabelTarget { key: format!("{window}/{}", s.target), title: s.title.clone(), context: s.context.clone(), budget: LabelBudget::Utf16(CONTEXT_MAX_UTF16), tint: None, attached_remote: false }).collect()
+    sessions.iter().map(|s| LabelTarget { key: format!("{window}/{}", s.target), title: s.title.clone(), context: s.context.clone(), budget: LabelBudget::Utf16(CONTEXT_MAX_UTF16), tint: s.tint, tint_surfaces: TintSurfaces::NameOnly, attached_remote: false }).collect()
 }
 
 /// The window and session halves of a key [`targets_from`] minted.
@@ -400,6 +425,34 @@ pub const CONTEXT_MAX_UTF16: usize = 200;
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::terminals::{TintColour, TintOn};
+
+    #[test]
+    fn a_session_reads_its_name_tint_and_an_unknown_colour_as_none() {
+        let tree = json!({ "workspaces": [{ "sessions": [
+            { "id": "a", "tint": "purple", "tintOn": "name" },
+            { "id": "b", "tint": "#7f3fbf", "tintOn": "name" },
+            { "id": "c" },
+        ] }] });
+        let s = parse_tree(&tree);
+        assert_eq!(s.iter().map(|s| s.tint).collect::<Vec<_>>(), [Some(Tint { colour: TintColour::Purple, on: TintOn::Name }), None, None]);
+        assert_eq!(targets_from("w", &s)[0].tint_surfaces, TintSurfaces::NameOnly);
+    }
+
+    #[test]
+    fn a_tint_request_names_the_colour_and_never_a_placement() {
+        let gray = Tint { colour: TintColour::Gray, on: TintOn::IconAndName };
+        let set: Value = serde_json::from_str(&tint_req("w", "s", Some(&gray))).unwrap();
+        assert_eq!(set, json!({ "cmd": "session.tint", "target": "s", "window": "w", "args": { "tint": "gray" } }));
+        let clear: Value = serde_json::from_str(&tint_req("w", "s", None)).unwrap();
+        assert_eq!(clear["args"], json!({ "tint": "clear" }));
+    }
+
+    #[test]
+    fn the_tint_probe_tells_a_missing_verb_from_a_refused_colour() {
+        assert!(!tint_probe_refusal("unknown command 'session.tint'"));
+        assert!(tint_probe_refusal("session tint: unknown colour. Pass one of red, orange, yellow, green, blue, purple, gray, clear, or a #rrggbb (exactly 6 hex digits, the # optional). Nothing changed."));
+    }
 
     #[test]
     fn a_hosted_session_is_attached_by_a_background_direct_command() {
@@ -524,15 +577,15 @@ mod tests {
     fn parse_tree_reads_the_live_shape() {
         let s = parse_tree(&tree());
         assert_eq!(s.len(), 4);
-        assert_eq!(s[0], AgSession { target: "409d0a9a-e59d-47d4-a7e1-6270f9918635".into(), title: None, context: None });
-        assert_eq!(s[2], AgSession { target: "c18abb52-0589-46ed-9010-4d2a552c7a86".into(), title: Some("🔵 tauri-dashboard [68%]".into()), context: Some("Wire the context line — tests".into()) }, "the surrogate-pair escape decodes to the glyph");
+        assert_eq!(s[0], AgSession { target: "409d0a9a-e59d-47d4-a7e1-6270f9918635".into(), title: None, context: None, tint: None });
+        assert_eq!(s[2], AgSession { target: "c18abb52-0589-46ed-9010-4d2a552c7a86".into(), title: Some("🔵 tauri-dashboard [68%]".into()), context: Some("Wire the context line — tests".into()), tint: None }, "the surrogate-pair escape decodes to the glyph");
         assert_eq!(s[3].target, "7e0d3c11-2a5b-4c8e-9f10-3b2a1c4d5e6f", "a split is addressed by its session id");
     }
 
     #[test]
     fn targets_address_by_window_and_session() {
         let t = targets_from("499dc388-2497-4072-b1d9-05a339f9a03b", &parse_tree(&tree()));
-        assert_eq!(t[2], LabelTarget { key: "499dc388-2497-4072-b1d9-05a339f9a03b/c18abb52-0589-46ed-9010-4d2a552c7a86".into(), title: Some("🔵 tauri-dashboard [68%]".into()), context: Some("Wire the context line — tests".into()), budget: LabelBudget::Utf16(CONTEXT_MAX_UTF16), tint: None, attached_remote: false });
+        assert_eq!(t[2], LabelTarget { key: "499dc388-2497-4072-b1d9-05a339f9a03b/c18abb52-0589-46ed-9010-4d2a552c7a86".into(), title: Some("🔵 tauri-dashboard [68%]".into()), context: Some("Wire the context line — tests".into()), budget: LabelBudget::Utf16(CONTEXT_MAX_UTF16), tint: None, tint_surfaces: TintSurfaces::NameOnly, attached_remote: false });
         assert_eq!(split_key(&t[3].key), Some(("499dc388-2497-4072-b1d9-05a339f9a03b", "7e0d3c11-2a5b-4c8e-9f10-3b2a1c4d5e6f")));
     }
 

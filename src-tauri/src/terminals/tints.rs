@@ -124,14 +124,18 @@ pub fn plan(rows: &[DesiredLabel], targets: &[LabelTarget], tints: &TabTints, de
             Claim::Row(r) => Some(*r),
             _ => None,
         };
-        let model_tint = tints.model.filter(|_| row.is_some_and(|r| off_default(r.model.as_deref(), default)));
-        if row.is_some_and(|r| r.model.is_none()) && t.tint.is_some() && t.tint == tints.model {
+        // Each wanted tint as this terminal would read it back, so a placement
+        // it cannot paint is not rewritten on every pass.
+        let model = tints.model.map(|m| t.tint_surfaces.shown(m));
+        let remote = tints.remote.map(|r| t.tint_surfaces.shown(r));
+        let model_tint = model.filter(|_| row.is_some_and(|r| off_default(r.model.as_deref(), default)));
+        if row.is_some_and(|r| r.model.is_none()) && t.tint.is_some() && t.tint == model {
             continue;
         }
         let (want, why) = if let Some(m) = model_tint {
             (Some(m), Why::Model)
         } else if t.attached_remote {
-            (tints.remote, Why::Remote)
+            (remote, Why::Remote)
         } else if row.is_some() {
             (None, Why::Clear)
         } else {
@@ -210,7 +214,7 @@ pub fn pass(adapter: &dyn TerminalAdapter, rows: &[DesiredLabel], targets: &[Lab
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::terminals::{LabelBudget, TintColour, TintOn};
+    use crate::terminals::{LabelBudget, TintColour, TintOn, TintSurfaces};
 
     const PURPLE: Tint = Tint { colour: TintColour::Purple, on: TintOn::Name };
     const GRAY: Tint = Tint { colour: TintColour::Gray, on: TintOn::IconAndName };
@@ -232,7 +236,7 @@ mod tests {
     }
 
     fn target(key: &str, title: Option<&str>, tint: Option<Tint>, attached_remote: bool) -> LabelTarget {
-        LabelTarget { key: key.into(), title: title.map(Into::into), context: None, budget: LabelBudget::Utf8Bytes(256), tint, attached_remote }
+        LabelTarget { key: key.into(), title: title.map(Into::into), context: None, budget: LabelBudget::Utf8Bytes(256), tint, tint_surfaces: TintSurfaces::IconAndName, attached_remote }
     }
 
     fn whys(writes: &[TintWrite]) -> Vec<(&str, Option<Tint>, Why)> {
@@ -270,6 +274,15 @@ mod tests {
         let rows = [synced("dash", Some("claude-opus-5-5"))];
         let back = plan(&rows, &[target("k", Some("⇄ 🔵 dash"), Some(PURPLE), true)], &tints(), &opus(), &HashMap::new());
         assert_eq!(whys(&back), vec![("k", Some(GRAY), Why::Remote)]);
+    }
+
+    #[test]
+    fn a_name_only_terminal_takes_an_icon_tint_on_the_name_and_leaves_it_there() {
+        let name_only = |tint| LabelTarget { tint_surfaces: TintSurfaces::NameOnly, ..target("k", Some("⇄ dash · connecting"), tint, true) };
+        let on_name = Tint { on: TintOn::Name, ..GRAY };
+        let first = plan(&[], &[name_only(None)], &tints(), &opus(), &HashMap::new());
+        assert_eq!(whys(&first), vec![("k", Some(on_name), Why::Remote)]);
+        assert!(plan(&[], &[name_only(Some(on_name))], &tints(), &opus(), &HashMap::new()).is_empty(), "the name it reads back is the tint it was asked for");
     }
 
     #[test]

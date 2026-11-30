@@ -76,7 +76,7 @@
 //! could not have seen, the `⇄` tab `attach_hosted` opens or a session
 //! agterm's selection watch sees a window's state file add. Tinting rides this
 //! worker, so a terminal that could tint and had no context line would not be
-//! tinted; every agterm that tints also labels.
+//! tinted; every agterm and agwinterm that tints also labels.
 
 use std::collections::HashMap;
 use std::sync::{Condvar, Mutex, OnceLock};
@@ -723,7 +723,7 @@ mod tests {
 
     /// A session titled `title`, showing `context`.
     fn target(key: &str, title: Option<&str>, context: Option<&str>) -> LabelTarget {
-        LabelTarget { key: key.into(), title: title.map(Into::into), context: context.map(Into::into), budget: LabelBudget::Utf16(BUDGET), tint: None, attached_remote: false }
+        LabelTarget { key: key.into(), title: title.map(Into::into), context: context.map(Into::into), budget: LabelBudget::Utf16(BUDGET), tint: None, tint_surfaces: crate::terminals::TintSurfaces::NameOnly, attached_remote: false }
     }
 
     fn write(row: &str, key: &str, text: &str, replaced: Option<&str>) -> PlannedWrite {

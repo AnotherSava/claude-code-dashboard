@@ -10,6 +10,8 @@
 //! program title, which for an agent is the console title this dashboard already
 //! writes. The `tree`'s `title` is a field of the fork build; a build without it
 //! reports no title, so no session is joined to a row and nothing is written. The
+//! same pass colours a session's name with `session tint` where the fork serves
+//! it, which `can_tint` asks by a probe. The
 //! protocol itself is in [`super::agwinterm_wire`]; this module owns the pipe.
 //!
 //! **Attention** comes from the state file agwinterm saves per window, not from
@@ -616,6 +618,32 @@ impl TerminalAdapter for AgwintermAdapter {
         self.call(&req, WRITE_DEADLINE).map(|_| ())
     }
 
+    /// Asked of agwinterm itself rather than read off its version, since the
+    /// fork's four-part build numbers name no release the verb arrived in: a
+    /// colour no build accepts draws `unknown command` from a build without
+    /// `session.tint` and a colour refusal from one with it, changing nothing
+    /// either way. `None` while agwinterm is not running or does not answer,
+    /// so the label worker asks again.
+    fn can_tint(&self) -> Option<bool> {
+        let answer = self.shared.pipe.lock().unwrap().call(&wire::tint_probe_req(), READ_DEADLINE);
+        match answer {
+            Err(Fail::Refused(error)) => {
+                let serves = wire::tint_probe_refusal(&error);
+                if !serves {
+                    tracing::info!(terminal = NAME, "this agwinterm has no session tint verb; not tinting");
+                }
+                Some(serves)
+            }
+            Ok(_) => Some(true),
+            Err(_) => None,
+        }
+    }
+
+    fn write_tint(&self, key: &str, tint: Option<&super::Tint>) -> Result<(), String> {
+        let (window, target) = wire::split_key(key).ok_or_else(|| format!("tint key {key:?} is not a window and a session"))?;
+        self.call(&wire::tint_req(window, target, tint), WRITE_DEADLINE).map(|_| ())
+    }
+
     fn can_close(&self) -> bool {
         true
     }
@@ -888,7 +916,7 @@ extern "system" {
 
 #[cfg(test)]
 mod tests {
-    use super::super::LabelBudget;
+    use super::super::{LabelBudget, TintSurfaces};
     use std::io::{BufRead, Read, Write};
     use std::sync::atomic::{AtomicU32, Ordering};
     use std::sync::mpsc;
@@ -1055,7 +1083,7 @@ mod tests {
         let tree = r#"{"ok":true,"result":{"workspaces":[{"sessions":[{"id":"s1","name":"session 1","title":"🔵 dash","context":"Fix the build"}]}]}}"#;
         let s = serve(&path, vec![PING.to_string(), r#"{"ok":true,"result":{"windows":[{"id":"w1","open":true,"active":true},{"id":"w2","open":false}]}}"#.to_string(), tree.to_string()]);
         let targets = pipe(&path).targets().unwrap();
-        assert_eq!(targets, vec![LabelTarget { key: "w1/s1".into(), title: Some("🔵 dash".into()), context: Some("Fix the build".into()), budget: LabelBudget::Utf16(wire::CONTEXT_MAX_UTF16), tint: None, attached_remote: false }]);
+        assert_eq!(targets, vec![LabelTarget { key: "w1/s1".into(), title: Some("🔵 dash".into()), context: Some("Fix the build".into()), budget: LabelBudget::Utf16(wire::CONTEXT_MAX_UTF16), tint: None, tint_surfaces: TintSurfaces::NameOnly, attached_remote: false }]);
         assert_eq!(s.join().unwrap().len(), 3, "a ping, the window list and one tree: a closed window is not asked");
     }
 
