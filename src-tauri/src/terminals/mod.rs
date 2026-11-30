@@ -1363,6 +1363,8 @@ pub enum TintSurfaces {
     /// Only agterm reports it, so a Windows build constructs it in tests alone.
     #[cfg_attr(not(target_os = "macos"), allow(dead_code))]
     IconAndName,
+    /// Only agwinterm reports it, so a macOS build constructs it in tests alone.
+    #[cfg_attr(not(target_os = "windows"), allow(dead_code))]
     NameOnly,
 }
 

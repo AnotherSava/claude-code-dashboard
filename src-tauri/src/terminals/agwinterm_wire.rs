@@ -449,6 +449,12 @@ mod tests {
     }
 
     #[test]
+    fn the_tint_probe_sends_a_colour_no_build_accepts_and_names_no_session() {
+        let probe: Value = serde_json::from_str(&tint_probe_req()).unwrap();
+        assert_eq!(probe, json!({ "cmd": "session.tint", "args": { "tint": "-" } }));
+    }
+
+    #[test]
     fn the_tint_probe_tells_a_missing_verb_from_a_refused_colour() {
         assert!(!tint_probe_refusal("unknown command 'session.tint'"));
         assert!(tint_probe_refusal("session tint: unknown colour. Pass one of red, orange, yellow, green, blue, purple, gray, clear, or a #rrggbb (exactly 6 hex digits, the # optional). Nothing changed."));
