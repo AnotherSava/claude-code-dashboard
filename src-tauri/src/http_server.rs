@@ -1413,7 +1413,8 @@ struct MessageRequest {
     from_agent: Option<String>,
     /// The caller's own one-line account of **why it is writing**, in its own
     /// words. Deliberately a separate field from the envelope's `from_task`,
-    /// which is what this dashboard has on record for the row the caller named:
+    /// which is what this dashboard has on record for the row the caller was
+    /// resolved to:
     /// the two are different facts of different strengths, and one field holding
     /// either would need a flag to say which it currently held.
     #[serde(default)]

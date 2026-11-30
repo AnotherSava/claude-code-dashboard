@@ -36,10 +36,11 @@
 //!
 //! So it is **attestation**, not verification, and the wording everywhere
 //! downstream says so. It inherits the tailnet's ACLs and Tailscale's control
-//! plane, and it says nothing at all about the *agent* half of the identity —
-//! `from_agent` is still whatever a loopback caller on that machine typed. What
-//! it does establish is that the message really came from that node, owned by
-//! that tailnet user.
+//! plane, and it says nothing at all about the *agent* half of the identity,
+//! which the sending dashboard resolves from its caller's process
+//! (`caller::resolve`) and which is worth what this attestation says that
+//! dashboard is. What it does establish is that the message really came from
+//! that node, owned by that tailnet user.
 //!
 //! Loopback answering `peer not found` is correct and expected: the localhost
 //! observer-peer test harness is not a tailnet peer. That path degrades to

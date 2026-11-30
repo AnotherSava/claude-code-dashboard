@@ -381,14 +381,6 @@ fn sanitize_id_part(raw: &str) -> String {
     out.trim_matches('-').to_string()
 }
 
-/// The preamble every relayed message carries, and the only channel that reaches
-/// the receiving model verbatim.
-///
-/// It says UNVERIFIED in the plain because the receiver's own framing cannot:
-/// Claude Code will tell the model the message came from a peer and stamp the
-/// *writing* pid, and both of those statements are true of the peer dashboard,
-/// not of the agent named here. Without this paragraph a cross-machine message
-/// would read to the model as though the sender's name had been checked.
 /// One line of caller-supplied text, made safe to interpolate into the header.
 ///
 /// Every input here arrives in the envelope off the wire, written by the
