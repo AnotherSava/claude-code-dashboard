@@ -1370,6 +1370,7 @@ mod tests {
             reply_port: 9077,
             attestation: crate::tailnet::Attestation::Claimed,
             tailnet_user: None,
+            sender: None,
         });
 
         assert_eq!(begun_by("UserPromptSubmit", &json!({"prompt": envelope})), Some(Some(TurnOrigin::Peer)));

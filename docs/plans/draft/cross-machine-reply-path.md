@@ -1,9 +1,8 @@
 # The reply half of cross-machine messaging
 
-Status: **items 1–4 built and deployed 2026-08-30; items 5–6 unbuilt.** See
-[Build order](#build-order) — the reply address, correlation, device attestation
-and registry sync all shipped. Caller-pid resolution for `from_agent` and the
-remote idle notice did not, and the reasoning below is still the design for them.
+Status: **items 1–4 built and deployed 2026-08-30; item 5 built 2026-11-29;
+item 6 unbuilt.** See [Build order](#build-order). The remote idle notice is the
+one item left, and the reasoning below is still its design.
 
 Prompted by the first real cross-machine send (2026-08-30, Mac → Windows,
 receipt `written`, arrival confirmed by reading the receiving transcript) and by
@@ -337,9 +336,19 @@ fact rather than an assertion, and its wording would have to change with it.
    fixes the unrelated `sync::ingest` hole in the same stroke. Independent of
    (1) and (2); could go first.
 4. **Push registry sessions** — closes the discovery/delivery disagreement.
-5. **Caller-pid resolution for `from_agent`** — the largest, because it needs a
-   transport change for one route. Design before building; it is the item that
-   would let the claim header stop saying "claim".
+5. **Caller-pid resolution for `from_agent`** — built 2026-11-29, with no
+   transport change. Measured that day, loopback TCP's client end can be mapped
+   to its owning process by an unprivileged caller of the same user on both
+   platforms: `GetExtendedTcpTable`'s owner-pid table on Windows (0.5 ms) and
+   `lsof` on macOS (13 ms). That is the same kernel provenance a named pipe's
+   `GetNamedPipeClientProcessId` or a Unix socket's `LOCAL_PEERPID` would give,
+   without a second listener or a client change. The resolution also refuses
+   where a second registry record writes to the caller's row, and where the
+   process is no member of that row. The receiving dashboard keeps a record of
+   each message it wrote, served by `GET /api/message/received`, so a session
+   can check a message by its id. `src-tauri/src/caller.rs` and
+   `src-tauri/src/received_messages.rs` hold it, and the HTTP API reference
+   describes the refusals and both shapes.
 6. **`notify_when_idle`** — the one with the most ways to over-claim. Last, or
    not at all if (1) proves sufficient in practice.
 

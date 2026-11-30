@@ -328,7 +328,7 @@ mod tests {
 
     /// A relay envelope exactly as `build_content` writes it.
     fn relayed(from_task: Option<&str>, text: &str) -> String {
-        build_content(&Relayed { origin_device: "air", from_agent: "x", from_label: None, from_task, text, reply_to: None, message_id: "air-1-0", in_reply_to: None, reply_port: 9077, attestation: crate::tailnet::Attestation::Claimed, tailnet_user: None })
+        build_content(&Relayed { origin_device: "air", from_agent: "x", from_label: None, from_task, text, reply_to: None, message_id: "air-1-0", in_reply_to: None, reply_port: 9077, attestation: crate::tailnet::Attestation::Claimed, tailnet_user: None, sender: None })
     }
 
     fn msg(text: &str) -> AgentMessage {

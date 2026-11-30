@@ -3,6 +3,7 @@ mod agterm;
 mod alive_stamp;
 mod attention;
 mod auto_resize;
+mod caller;
 mod chat_id_registry;
 mod commands;
 mod config;
@@ -25,6 +26,7 @@ mod nonce_store;
 mod notifications;
 mod peer_message;
 mod project_rename;
+mod received_messages;
 mod prompt_history;
 mod prompt_origin;
 mod remote_history;
@@ -491,6 +493,9 @@ pub fn run() {
     ));
     app.manage(session_control::ControlMarks::new(
         app_data.join(session_control::FILE_NAME),
+    ));
+    app.manage(received_messages::ReceivedMessages::new(
+        app_data.join(received_messages::FILE_NAME),
     ));
     app.manage(std::sync::Arc::new(workspace_memory::WorkspaceMemory::new(
         app_data.join(workspace_memory::FILE_NAME),

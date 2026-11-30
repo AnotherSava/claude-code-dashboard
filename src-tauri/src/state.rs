@@ -4569,7 +4569,7 @@ why did this become the task?");
     /// A relayed reply to this row's own message, in the collapsed form a row
     /// keeps as its `label`, the body cut to a placeholder.
     fn relayed_reply() -> String {
-        let r = crate::peer_message::Relayed { origin_device: "air", from_agent: "x", from_label: None, from_task: Some("some other agent's task"), text: "placeholder answer", reply_to: Some("air/x"), message_id: "air-1-1", in_reply_to: Some("chrome-1-0"), reply_port: 9077, attestation: crate::tailnet::Attestation::Claimed, tailnet_user: None };
+        let r = crate::peer_message::Relayed { origin_device: "air", from_agent: "x", from_label: None, from_task: Some("some other agent's task"), text: "placeholder answer", reply_to: Some("air/x"), message_id: "air-1-1", in_reply_to: Some("chrome-1-0"), reply_port: 9077, attestation: crate::tailnet::Attestation::Claimed, tailnet_user: None, sender: None };
         crate::peer_message::build_content(&r).split_whitespace().collect::<Vec<_>>().join(" ")
     }
 

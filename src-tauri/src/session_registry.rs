@@ -308,8 +308,10 @@ pub enum InboxLookup {
     /// inbox. `socket_path` is the record's own string, uncomposed, and `cwd`
     /// the record's working directory, which `sync::post_message` and a local
     /// `SendMessage`'s arrival in `http_server` ask the remote-session holder
-    /// about.
-    Found { pid: u32, socket_path: String, cwd: String },
+    /// about. `session_id` is the same record's, which the received-message
+    /// ledger stores as the session the frame went into, taken here so it
+    /// cannot come from a later reading than the inbox did.
+    Found { pid: u32, socket_path: String, cwd: String, session_id: Option<String> },
     /// Several live interactive sessions derive this id (a `--fork-session
     /// --resume` migration leaves two). Refused, never guessed.
     Ambiguous { sessions: usize },
@@ -328,7 +330,7 @@ fn inbox_in(records: &[Record], chat_id: &str, projects_root: Option<&str>) -> I
     match matches.as_slice() {
         [] => InboxLookup::NotFound,
         [only] => match only.messaging_socket_path.as_deref().map(str::trim).filter(|p| !p.is_empty()) {
-            Some(path) => InboxLookup::Found { pid: only.pid, socket_path: path.to_string(), cwd: only.cwd.clone() },
+            Some(path) => InboxLookup::Found { pid: only.pid, socket_path: path.to_string(), cwd: only.cwd.clone(), session_id: only.session_id.clone() },
             None => InboxLookup::NoInbox,
         },
         many => InboxLookup::Ambiguous { sessions: many.len() },
@@ -437,6 +439,16 @@ impl SessionRegistry {
     pub fn pid_of_session(&self, session_id: &str, now: i64) -> Option<Option<u32>> {
         let mut cached = self.cached.lock().unwrap();
         Self::refresh(&mut cached, now).map(|recs| recs.iter().find(|r| r.session_id.as_deref() == Some(session_id)).map(|r| r.pid))
+    }
+
+    /// The session whose Claude Code process is `pid`, for `caller` to name the
+    /// local process that called the loopback server. See [`caller_in`].
+    pub fn caller_session(&self, pid: u32, anchored: &dyn Fn(&str) -> Option<String>, projects_root: Option<&str>, now: i64) -> CallerLookup {
+        let mut cached = self.cached.lock().unwrap();
+        match Self::refresh(&mut cached, now) {
+            Some(recs) => caller_in(recs, pid, anchored, projects_root),
+            None => CallerLookup::Unreadable,
+        }
     }
 
     /// Drop the cache, so the next read re-scans.
@@ -563,6 +575,56 @@ fn live_row(chat_id: String, recs: &[&Record], now: i64) -> Option<LiveSession> 
         records: recs.iter().map(|r| RecordKey { pid: r.pid, session_id: r.session_id.clone() }).collect(),
         newest_start_ms: recs.iter().filter_map(|r| r.started_at).max(),
     })
+}
+
+/// The live session a calling process belongs to, as the registry places it.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct CallerSession {
+    /// The dashboard row the session writes to, by the rule
+    /// [`LiveSession::row_id`] applies.
+    pub row: String,
+    /// The session's own name, as Claude Code holds it.
+    pub name: Option<String>,
+    pub session_id: Option<String>,
+}
+
+/// What the registry says about the Claude Code process that called the
+/// loopback server. Four answers, for [`InboxLookup`]'s reason: each refusal a
+/// caller gets names a different wall.
+#[derive(Debug, PartialEq, Eq)]
+pub enum CallerLookup {
+    Found(CallerSession),
+    /// The process is a live Claude Code image with no record of its own. A
+    /// headless `claude -p` writes none.
+    Unregistered,
+    /// More than one live record, of any kind, writes to the caller's row.
+    Shared { sessions: usize },
+    /// The registry directory could not be read at all.
+    Unreadable,
+}
+
+/// Pure resolver behind [`SessionRegistry::caller_session`]: the record that is
+/// `pid`'s, refused where any other live record writes to the same row.
+///
+/// The refusal is what makes the registry usable as evidence here. A record is
+/// a file any process running as this user can write, and the liveness filter
+/// checks only that its pid runs an image named `claude`, so a forged record
+/// beside a real session would otherwise name that session's row for whoever
+/// wrote it. Counting every record whatever its `kind`, and by row rather than
+/// by the literal cwd, is what keeps a forgery from stepping round the count
+/// with a `bg` kind or a subdirectory that derives the same id. The cost is a
+/// genuine second session in one project, which the shared-row alert already
+/// reports as a fault.
+fn caller_in(records: &[Record], pid: u32, anchored: &dyn Fn(&str) -> Option<String>, projects_root: Option<&str>) -> CallerLookup {
+    let Some(own) = records.iter().find(|r| r.pid == pid) else {
+        return CallerLookup::Unregistered;
+    };
+    let row = record_row(own, anchored, projects_root);
+    let sessions = records.iter().filter(|r| record_row(r, anchored, projects_root) == row).count();
+    if sessions > 1 {
+        return CallerLookup::Shared { sessions };
+    }
+    CallerLookup::Found(CallerSession { row, name: own.name.clone(), session_id: own.session_id.clone() })
 }
 
 /// Which live session sent a message, as far as the registry can say.
@@ -866,7 +928,7 @@ mod tests {
         let recs = vec![with_inbox(93331, "/Users/x/Projects/printlab", Some("/private/tmp/cc-socks-501/93331-a1b2c3d4.sock"))];
         assert_eq!(
             inbox(recs, "printlab", all_claude(&[93331])),
-            InboxLookup::Found { pid: 93331, socket_path: "/private/tmp/cc-socks-501/93331-a1b2c3d4.sock".into(), cwd: "/Users/x/Projects/printlab".into() }
+            InboxLookup::Found { pid: 93331, socket_path: "/private/tmp/cc-socks-501/93331-a1b2c3d4.sock".into(), cwd: "/Users/x/Projects/printlab".into(), session_id: None }
         );
     }
 
@@ -1019,5 +1081,47 @@ mod tests {
         let anchored = |sid: &str| (sid == "s2").then(|| "a".to_string());
         assert_eq!(sender_in(&recs, Some("/tmp/cc-socks/2.sock"), None, &anchored, Some("/p")), SenderLookup::Found("a".into()));
         assert_eq!(sender_in(&recs, Some("/tmp/cc-socks/2.sock"), None, &unanchored, Some("/p")), SenderLookup::Found("a sub".into()), "unanchored, its directory decides");
+    }
+
+    fn with_session(mut r: Record, sid: &str, name: &str) -> Record {
+        r.session_id = Some(sid.into());
+        r.name = Some(name.into());
+        r
+    }
+
+    #[test]
+    fn a_caller_with_one_record_on_its_row_is_found() {
+        let recs = vec![with_session(rec(10, "/p/claude", Some("interactive")), "s1", "shepherd-4c"), rec(20, "/p/other", Some("interactive"))];
+        let got = caller_in(&recs, 10, &unanchored, Some("/p"));
+        assert_eq!(got, CallerLookup::Found(CallerSession { row: "claude".into(), name: Some("shepherd-4c".into()), session_id: Some("s1".into()) }));
+    }
+
+    #[test]
+    fn a_caller_without_a_record_is_unregistered() {
+        let recs = vec![rec(20, "/p/other", Some("interactive"))];
+        assert_eq!(caller_in(&recs, 10, &unanchored, Some("/p")), CallerLookup::Unregistered);
+    }
+
+    /// The forged-record case: a second live record writing to the caller's
+    /// row breaks the lookup, whatever kind it claims and even from a
+    /// subdirectory that derives the same row.
+    #[test]
+    fn a_second_record_on_the_callers_row_refuses_whatever_its_kind() {
+        let real = || with_session(rec(10, "/p/claude", Some("interactive")), "s1", "shepherd-4c");
+        for forged in [rec(30, "/p/claude", Some("interactive")), rec(30, "/p/claude", Some("bg")), rec(30, "/p/claude", None)] {
+            assert_eq!(caller_in(&[real(), forged], 10, &unanchored, Some("/p")), CallerLookup::Shared { sessions: 2 });
+        }
+        // With no projects root the id is the basename, so a subdirectory of
+        // the same name elsewhere derives the same row.
+        let elsewhere = rec(30, "/q/claude", Some("bg"));
+        assert_eq!(caller_in(&[real(), elsewhere], 10, &unanchored, None), CallerLookup::Shared { sessions: 2 });
+    }
+
+    #[test]
+    fn the_callers_row_is_its_anchored_one() {
+        let recs = vec![with_session(rec(10, "/p/claude/sub", Some("interactive")), "s1", "n")];
+        let anchored = |sid: &str| (sid == "s1").then(|| "claude".to_string());
+        let CallerLookup::Found(s) = caller_in(&recs, 10, &anchored, Some("/p")) else { panic!("found") };
+        assert_eq!(s.row, "claude");
     }
 }

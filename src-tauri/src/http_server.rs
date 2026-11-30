@@ -1,5 +1,5 @@
 use axum::{
-    extract::{Query, State},
+    extract::{ConnectInfo, Query, State},
     http::{HeaderMap, StatusCode},
     response::{IntoResponse, Response},
     routing::{get, post},
@@ -40,6 +40,7 @@ pub async fn run(app: AppHandle, port: u16) {
         .route("/api/event", post(post_event))
         .route("/api/agents", get(get_agents))
         .route("/api/message", post(post_message))
+        .route("/api/message/received", get(get_message_received))
         .route("/api/window", post(post_window))
         .route("/api/session-clean", post(post_session_clean))
         .route("/api/project/rename", post(post_project_rename))
@@ -50,7 +51,9 @@ pub async fn run(app: AppHandle, port: u16) {
         .route("/api/dev-server", post(post_dev_server).get(get_dev_server))
         .with_state(app);
 
-    if let Err(e) = axum::serve(listener, router).await {
+    // Each connection's two ends are recorded so `POST /api/message` can ask
+    // the kernel which local process owns the client end (`caller::resolve`).
+    if let Err(e) = axum::serve(listener, router.into_make_service_with_connect_info::<crate::caller::LoopbackConn>()).await {
         tracing::error!(error = %e, "http serve ended");
     }
 }
@@ -1402,10 +1405,10 @@ struct MessageRequest {
     /// name is refused rather than guessed at; see `resolve_message_target`.
     target: String,
     text: String,
-    /// The caller's own chat_id. A **claim** — this server is loopback and
-    /// unauthenticated, so nothing here is checked — carried so the receiving
-    /// model is told who says it sent this, and so each originating agent gets
-    /// its own admission bucket on the receiver.
+    /// What the caller says its own chat_id is. **Not used**: the sender is
+    /// resolved from the calling process (`caller::resolve`), and a value that
+    /// differs from that resolution is echoed back as the receipt's
+    /// `ignored_from_agent` so the caller learns it was wrong.
     #[serde(default)]
     from_agent: Option<String>,
     /// The caller's own one-line account of **why it is writing**, in its own
@@ -1422,36 +1425,19 @@ struct MessageRequest {
     in_reply_to: Option<String>,
 }
 
-/// The task this dashboard has on record for the row the caller named.
+/// The task this dashboard has on record for the calling session's row.
 ///
-/// **This corroborates a claim; it does not observe the sender.** `from_agent`
-/// is chosen by the caller — the route is loopback and unauthenticated — so the
-/// row looked up here is the one the caller *named*, which is its own row only
-/// as far as that name is right. A caller that misnames itself gets another
-/// row's task, which is why neither this function's result nor the envelope line
-/// built from it is ever worded as something the dashboard saw. What makes the
-/// value worth sending anyway is that the alternative is nothing: the receiving
-/// row otherwise has no text of its own at all.
-///
-/// Attesting the loopback caller's process would turn the claimed half into an
-/// observed one, and is the subject of its own memo; nothing here changes shape
-/// when it arrives.
-///
-/// `None` wherever there is no answer — an unidentified caller, a name no local
-/// row carries, a row that has no prompt recorded yet — never a substitute.
-/// Remote rows are skipped: a row this device merely syncs is some other
+/// `from_agent` is the row `caller::resolve` placed the calling process on, so
+/// this is the sender's own row's task rather than whichever row a caller
+/// named. Remote rows are skipped: a row this device merely syncs is another
 /// machine's, so its prompt is not ours to report as a local sender's.
 ///
 /// The row's task as a person gave it ([`AgentSession::person_task`]): where
 /// another agent began the sender's own task, the task behind that, so the
 /// receiver is told what a person asked for rather than handed an envelope to
-/// unwrap. Where that task was never resolved, `None` — the message line the
-/// row shows in its place is another agent's words, not a task, and sent on as
-/// one it would be reported as this sender's task by the receiving row.
+/// unwrap. `None` wherever there is no answer — a row with no prompt recorded
+/// yet, or a task never resolved — never a substitute.
 fn sender_task(rows: &[AgentSession], from_agent: &str) -> Option<String> {
-    if from_agent == "unknown" {
-        return None;
-    }
     rows.iter()
         .find(|s| s.origin.is_none() && s.id == from_agent)
         .and_then(AgentSession::person_task)
@@ -1479,19 +1465,86 @@ const LOCAL_TARGET_DETAIL: &str = "this session is on this machine; use Claude C
 /// dashboard's answer, returned as a receipt outcome, because this side's roster
 /// is at best one push cycle old and asserting an existence from it would be
 /// stating a stale reading as fact.
-async fn post_message(State(app): State<AppHandle>, headers: HeaderMap, Json(req): Json<MessageRequest>) -> (StatusCode, Json<Receipt>) {
-    let from_agent = req.from_agent.as_deref().map(str::trim).filter(|a| !a.is_empty()).unwrap_or("unknown");
-    // Every exit from this handler goes through here, so no refusal can be the
-    // one that leaves no trace — including the two that happen before the
-    // dashboard's own state is even reachable.
+async fn post_message(State(app): State<AppHandle>, ConnectInfo(conn): ConnectInfo<crate::caller::LoopbackConn>, headers: HeaderMap, Json(req): Json<MessageRequest>) -> (StatusCode, Json<Receipt>) {
+    let claimed = req.from_agent.as_deref().map(str::trim).filter(|a| !a.is_empty()).map(str::to_string);
+    // Refused before any sender is known, so these lines carry no chat_id: the
+    // claimed name is the one thing that must not key them, since attributing
+    // a refused impostor's send to the row it named is what this check removes.
+    let refuse_unnamed = |reason: &str, detail: String, status: StatusCode| {
+        let r = Receipt::new(Outcome::Refused, "", &req.target, None).because(reason).detailed(detail);
+        tracing::warn!(decision = "peer_refused", target = %req.target, reason, claimed_from_agent = claimed.as_deref().unwrap_or(""), detail = r.detail.as_deref().unwrap_or(""), "relay refused before its sender was named");
+        (status, Json(r))
+    };
+    if let Some(detail) = csrf_refusal(&headers, true) {
+        return refuse_unnamed("csrf", detail.into(), StatusCode::FORBIDDEN);
+    }
+    let resolver = app.clone();
+    let resolved = tokio::task::spawn_blocking(move || crate::caller::resolve(&resolver, conn, now_ms()))
+        .await
+        .unwrap_or_else(|e| Err(crate::caller::CallerRefusal::Unresolved(format!("the resolve task did not finish: {e}"))));
+    let sender = match resolved {
+        Ok(sender) => sender,
+        Err(refusal) => return refuse_unnamed(refusal.slug(), refusal.detail(), refusal.status()),
+    };
+    let (status, Json(mut receipt)) = relay_message(&app, &req, &sender).await;
+    // The claim is reported back rather than kept to the log, so a caller that
+    // named itself wrongly learns it on the send that ignored the name.
+    receipt.ignored_from_agent = claimed.filter(|c| *c != sender.project);
+    receipt.sender = Some(sender);
+    (status, Json(receipt))
+}
+
+#[derive(Deserialize)]
+struct ReceivedQuery {
+    #[serde(default)]
+    id: Option<String>,
+}
+
+/// One kept record as the route serves it: the stored fields plus whether the
+/// sender was resolved, derived from the record on the way out.
+#[derive(Serialize)]
+struct ReceivedView {
+    #[serde(flatten)]
+    record: crate::received_messages::ReceivedMessage,
+    sender_resolution: crate::received_messages::SenderResolution,
+}
+
+/// `GET /api/message/received?id=<message_id>`: what this dashboard wrote into
+/// a local session for a relayed message, so a session can check a message by
+/// its id rather than by its text. Every record still kept for the id comes
+/// back, since two senders can mint one id and the check must see both rather
+/// than have one picked for it. Takes the loopback `Host` gate like every route
+/// that tells a caller about another machine's agents.
+async fn get_message_received(State(app): State<AppHandle>, headers: HeaderMap, Query(q): Query<ReceivedQuery>) -> Response {
+    if let Some(detail) = csrf_refusal(&headers, true) {
+        return (StatusCode::FORBIDDEN, Json(serde_json::json!({"outcome": "refused", "reason": "csrf", "detail": detail}))).into_response();
+    }
+    let Some(id) = q.id.as_deref().map(str::trim).filter(|i| !i.is_empty()) else {
+        return (StatusCode::BAD_REQUEST, Json(serde_json::json!({"outcome": "refused", "reason": "no_id", "detail": "pass the message id as ?id="}))).into_response();
+    };
+    let Some(ledger) = app.try_state::<crate::received_messages::ReceivedMessages>() else {
+        return (StatusCode::SERVICE_UNAVAILABLE, Json(serde_json::json!({"outcome": "refused", "reason": "state_unavailable"}))).into_response();
+    };
+    let records: Vec<ReceivedView> = ledger.lookup(id, now_ms()).into_iter().map(|r| ReceivedView { sender_resolution: r.sender_resolution(), record: r }).collect();
+    if records.is_empty() {
+        let detail = format!("this dashboard holds no record of writing a relayed message with that id in the last {} days", crate::received_messages::RETENTION_MS / 86_400_000);
+        return (StatusCode::NOT_FOUND, Json(serde_json::json!({"outcome": "unknown_message", "detail": detail}))).into_response();
+    }
+    (StatusCode::OK, Json(serde_json::json!({"outcome": "found", "records": records}))).into_response()
+}
+
+/// Everything [`post_message`] does once its caller is named: `from_agent` is
+/// the resolved session's row from here on, never the request's.
+async fn relay_message(app: &AppHandle, req: &MessageRequest, sender: &crate::caller::ResolvedSender) -> (StatusCode, Json<Receipt>) {
+    let app = app.clone();
+    let from_agent = sender.project.as_str();
+    // Every exit from here goes through this, so no refusal can be the one
+    // that leaves no trace.
     let refused = |reason: &str, detail: String, status: StatusCode, device: Option<&str>| {
         let r = Receipt::new(Outcome::Refused, "", &req.target, device).because(reason).detailed(detail);
         log_send(&r, from_agent, &req.target, device, req.text.len());
         (status, Json(r))
     };
-    if let Some(detail) = csrf_refusal(&headers, true) {
-        return refused("csrf", detail.into(), StatusCode::FORBIDDEN, None);
-    }
     if req.text.trim().is_empty() {
         return refused("empty_text", "there is nothing to relay".into(), StatusCode::BAD_REQUEST, None);
     }
@@ -1642,33 +1695,9 @@ async fn post_message(State(app): State<AppHandle>, headers: HeaderMap, Json(req
         );
     };
 
-    // Both wire fields below read this one binding, because they are two
-    // renderings of the same fact — the sender's name in the body and the
-    // address a reply goes to — and a caller that prefixed its own device name
-    // would otherwise contradict itself across them: the body said
-    // `agent "CHROME/what-is-next" on device "CHROME"` while the address said
-    // `CHROME/CHROME/what-is-next`, and a reader had no way to tell which half
-    // was wrong. Normalizing once here is also why nothing downstream needs to
-    // know the raw form existed.
-    // The refusals above this line keep the raw value in their log lines: at
-    // that point the device name is not yet known, so the raw form is the only
-    // thing the caller has actually said.
-    let raw_from_agent = from_agent;
-    let from_agent = peer_message::bare_project_id(this_device, from_agent);
-    if from_agent != raw_from_agent {
-        tracing::warn!(
-            chat_id = %from_agent,
-            raw_from_agent,
-            "from_agent carried this device's own name; the reply address would have been unroutable, so the prefix was dropped"
-        );
-    }
-
     // Minted here because this is the only place that holds *both* halves
-    // exactly — this machine's own `device_name` and the caller's own id. An
-    // unidentified caller gets `None` rather than a plausible address: the
-    // envelope then says there is no reply address, which is the truth, instead
-    // of printing one that would fail an exact match one hop later.
-    let reply_to = (from_agent != "unknown").then(|| crate::sync::namespaced_id(this_device, from_agent));
+    // exactly — this machine's own `device_name` and the caller's resolved row.
+    let reply_to = Some(crate::sync::namespaced_id(this_device, from_agent));
 
     let envelope = crate::sync::MessageEnvelope {
         origin_device: this_device.to_string(),
@@ -1680,6 +1709,7 @@ async fn post_message(State(app): State<AppHandle>, headers: HeaderMap, Json(req
         text: req.text.clone(),
         reply_to,
         in_reply_to: req.in_reply_to.clone(),
+        sender: Some(sender.clone()),
     };
     let receipt = crate::sync::send_message_hop(&app, &origin_addr, &envelope, &req.target, &device).await;
 

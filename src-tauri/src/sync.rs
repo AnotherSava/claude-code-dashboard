@@ -303,9 +303,10 @@ pub struct MessageEnvelope {
     /// registry. The sender never claims the session exists over here.
     #[serde(default)]
     pub target_project: String,
-    /// The originating agent's own id — a claim, presented to the receiving
-    /// model as one, and the key that gives each sender its own admission
-    /// bucket on the receiver (see `peer_message::from_id`).
+    /// The originating agent's row id, which a current sending dashboard takes
+    /// from [`Self::sender`] and an older one took from its caller's word. The
+    /// key that gives each sender its own admission bucket on the receiver
+    /// (see `peer_message::from_id`).
     #[serde(default)]
     pub from_agent: String,
     /// The sender's own one-line account of why it is writing, in its own words.
@@ -320,10 +321,9 @@ pub struct MessageEnvelope {
     /// Collapsing them would need a flag saying which meaning the field
     /// currently held, which is the signal that it is holding two.
     ///
-    /// Not an observation of the sender. `from_agent` is a claim on an
-    /// unauthenticated loopback route, so this is the task of the row the sender
-    /// *named*; `sender_task`'s own docs carry the consequence. The envelope
-    /// line built from it says whose record it is for that reason.
+    /// The envelope line built from it says whose record it is, since what the
+    /// receiver can believe about it is what it can believe about that
+    /// dashboard.
     ///
     /// `serde(default)` like every field here, so a peer built before this
     /// existed still parses an envelope carrying it, and one built after still
@@ -353,6 +353,13 @@ pub struct MessageEnvelope {
     /// by the agents, not so the dashboard can match them up.
     #[serde(default)]
     pub in_reply_to: Option<String>,
+    /// The sending session as the sending dashboard resolved it from the
+    /// process that called its loopback route (`caller::resolve`). `None` from
+    /// a sending dashboard built before that, which every reader reports as
+    /// not resolved. Worth as much as the sending device's attestation: a
+    /// dashboard that is not the one it claims to be can write anything here.
+    #[serde(default)]
+    pub sender: Option<crate::caller::ResolvedSender>,
 }
 
 /// One dialog range the receiver decided it is missing: `since` is its newest
@@ -1160,8 +1167,8 @@ async fn post_message(
         }
     }
 
-    let (pid, socket_path, cwd) = match inbox {
-        InboxLookup::Found { pid, socket_path, cwd } => (pid, socket_path, cwd),
+    let (pid, socket_path, cwd, session_id) = match inbox {
+        InboxLookup::Found { pid, socket_path, cwd, session_id } => (pid, socket_path, cwd, session_id),
         InboxLookup::Ambiguous { sessions } => {
             return refuse("ambiguous_target", StatusCode::CONFLICT, Some(format!("{sessions} live interactive sessions share that directory; picking one would decide which agent reads this")));
         }
@@ -1252,6 +1259,7 @@ async fn post_message(
         reply_port: cfg.server_port,
         attestation,
         tailnet_user: peer_id.as_ref().and_then(|p| p.user.as_deref()),
+        sender: env.sender.as_ref(),
     });
     let from = from_id(&env.origin_device, &env.from_agent);
     // Connecting, reading the key file and writing all block. Off the async
@@ -1282,6 +1290,7 @@ async fn post_message(
             // the receipt; one already running may still have no tab where the
             // sender is, which only the holder here can find out, and which the
             // receipt cannot wait on.
+            record_received(&app, &env, pid, session_id, crate::received_messages::DeviceTrust::of(sender_is_bound, attestation), now);
             if hosted_session.is_none() {
                 offer_tab(&app, env.target_project.clone(), cwd, None, TabRecipients::Device(env.origin_device.clone()));
             }
@@ -1296,6 +1305,32 @@ async fn post_message(
             (StatusCode::OK, Json(receipt(Outcome::Unreachable).because("inbox_dead").detailed(detail)))
         }
     }
+}
+
+/// Keep the receiving side's record of a frame just written, for
+/// `GET /api/message/received`. `session_id` is the one `InboxLookup::Found`
+/// carried, read off the same record the inbox was.
+fn record_received(app: &AppHandle, env: &MessageEnvelope, pid: u32, session_id: Option<String>, device: crate::received_messages::DeviceTrust, now: i64) {
+    let Some(ledger) = app.try_state::<crate::received_messages::ReceivedMessages>() else {
+        tracing::warn!(chat_id = %env.target_project, message_id = %env.message_id, "received-message ledger unavailable; the frame was written but cannot be checked by its id");
+        return;
+    };
+    ledger.record(crate::received_messages::ReceivedMessage {
+        message_id: env.message_id.clone(),
+        written_at: now,
+        origin_device: env.origin_device.clone(),
+        device,
+        target: crate::received_messages::ReceivedTarget { project: env.target_project.clone(), pid, session_id },
+        sender: ledger_sender(env),
+        text: env.text.clone(),
+    });
+}
+
+/// The envelope's sender as the ledger keeps it: only where it counts as
+/// resolved by the rule the header the session was shown applies
+/// (`ResolvedSender::resolves`), so the route and the header cannot disagree.
+fn ledger_sender(env: &MessageEnvelope) -> Option<crate::caller::ResolvedSender> {
+    env.sender.clone().filter(|s| s.resolves(&env.from_agent))
 }
 
 /// Which outcome a failed hop request is, given only what `reqwest` can tell us.
@@ -1370,7 +1405,7 @@ pub fn receipt_status(receipt: &Receipt) -> StatusCode {
 enum HopAnswer {
     /// The peer sent a receipt. Its judgement stands; the caller restamps the
     /// address fields and returns it.
-    Peer(Receipt),
+    Peer(Box<Receipt>),
     /// No receipt we could read, so the status is all there is to go on.
     Status(Outcome, &'static str, String),
 }
@@ -1412,7 +1447,7 @@ fn hop_status_reason(status: StatusCode) -> &'static str {
 
 fn hop_answer(status: StatusCode, body: &[u8]) -> HopAnswer {
     match serde_json::from_slice::<Receipt>(body) {
-        Ok(peer_receipt) => HopAnswer::Peer(peer_receipt),
+        Ok(peer_receipt) => HopAnswer::Peer(Box::new(peer_receipt)),
         Err(e) if status.is_success() => {
             // A body we could not read is the same position as a lost response:
             // the peer acted, we did not learn how.
@@ -1467,7 +1502,7 @@ pub async fn send_message_hop(app: &AppHandle, origin_addr: &str, env: &MessageE
                     message_id: env.message_id.clone(),
                     target: target.to_string(),
                     device: Some(device.to_string()),
-                    ..peer_receipt
+                    ..*peer_receipt
                 },
                 HopAnswer::Status(outcome, reason, detail) => receipt(outcome).because(reason).detailed(detail),
             }
@@ -3145,7 +3180,7 @@ mod tests {
         assert!(!starts(&InboxLookup::Ambiguous { sessions: 2 }));
         assert!(!starts(&InboxLookup::NoInbox));
         assert!(!starts(&InboxLookup::Unreadable));
-        assert!(!starts(&InboxLookup::Found { pid: 1, socket_path: "/tmp/s".into(), cwd: "/p".into() }));
+        assert!(!starts(&InboxLookup::Found { pid: 1, socket_path: "/tmp/s".into(), cwd: "/p".into(), session_id: None }));
     }
 
     /// The sending half of the property above. `receipt_status` deliberately
@@ -3370,5 +3405,28 @@ mod tests {
             reject_log_due(&mut seen, ip, 0);
         }
         assert!(seen.len() <= REJECT_LOG_CAP, "a source-sweeping scan must not grow the map without bound");
+    }
+
+    /// A sending dashboard built before caller resolution sends no `sender`,
+    /// and its envelope still parses, as one whose sender was not resolved.
+    #[test]
+    fn an_envelope_from_an_older_sender_parses_without_a_sender() {
+        let env: MessageEnvelope = serde_json::from_str(r#"{"origin_device":"AIR","message_id":"air-1-0","target_project":"claude","from_agent":"shepherd","text":"hi"}"#).unwrap();
+        assert_eq!(env.sender, None);
+    }
+
+    /// The ledger keeps a sender only where the header counted it resolved: a
+    /// resolution naming another project than `from_agent` is stored as none.
+    #[test]
+    fn the_ledger_keeps_only_a_sender_the_header_counted_resolved() {
+        let env = |from_agent: &str, via: &str| -> MessageEnvelope {
+            serde_json::from_str(&format!(
+                r#"{{"origin_device":"AIR","message_id":"air-1-0","target_project":"claude","from_agent":"{from_agent}","text":"hi","sender":{{"project":"a","resolved_via":"{via}"}}}}"#
+            ))
+            .unwrap()
+        };
+        assert_eq!(ledger_sender(&env("a", "kernel_pid")).map(|s| s.project), Some("a".to_string()));
+        assert_eq!(ledger_sender(&env("b", "kernel_pid")), None);
+        assert_eq!(ledger_sender(&env("a", "telepathy")), None);
     }
 }
