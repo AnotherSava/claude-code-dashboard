@@ -1196,8 +1196,10 @@ pub trait TerminalAdapter: Send {
         false
     }
 
-    /// Show on a session that `ports` are dev servers started from it, or clear
-    /// that where `ports` is empty, the line going by itself after
+    /// Show on a session that `ports` are dev servers started from it and
+    /// `daemons` other processes it started that outlive it (each an image and
+    /// a pid, from `leftovers`, in characters that need no escaping), or clear
+    /// that where both are empty, the line going by itself after
     /// `expire_after` unless shown again so a stopped dashboard leaves nothing
     /// standing. `session` is the address the session's own environment gives a
     /// process started in it (agterm's `AGTERM_SESSION_ID`), passed through
@@ -1209,8 +1211,8 @@ pub trait TerminalAdapter: Send {
     /// start further right too.
     ///
     /// **May block.** The default refuses.
-    fn show_servers(&self, session: &str, ports: &[u16], badged: bool, expire_after: std::time::Duration) -> Result<ServersShown, String> {
-        let _ = (session, ports, badged, expire_after);
+    fn show_servers(&self, session: &str, ports: &[u16], daemons: &[String], badged: bool, expire_after: std::time::Duration) -> Result<ServersShown, String> {
+        let _ = (session, ports, daemons, badged, expire_after);
         Err("this terminal has no line to show a dev server on".to_string())
     }
 

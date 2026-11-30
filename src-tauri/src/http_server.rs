@@ -279,6 +279,11 @@ async fn post_session_command(State(app): State<AppHandle>, headers: HeaderMap, 
         // A prompt that arrived while the terminal was being read starts a turn
         // the command would be queued behind.
         session_command::still_free(state_app.try_state::<AppState>().and_then(|st| st.base_status_of(&typed_row)))?;
+        if command == crate::terminals::composer::Command::Exit {
+            if let Some(labels) = crate::leftovers::hold_close(&state_app, &typed_row) {
+                return Err(session_command::Refusal::LeftoversUnruled(labels));
+            }
+        }
         adapter.type_command(&key, command).map_err(session_command::Refusal::Typing)
     })
     .await;

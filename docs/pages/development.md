@@ -120,6 +120,8 @@ Under the repo root `claude-code-dashboard/`:
     - `membership.rs` — which live sessions belong to a row and which one (its main) drives it
     - `liveness.rs` — process-liveness primitives, and the process table with each process's parent
     - `liveness_reaper.rs` — drops row members whose Claude process exited without a `SessionEnd`, and removes a row once its last member is gone; its process table also records each agent's descendants for `session_leftovers.rs`
+    - `leftovers.rs` — the processes a session started that outlive it without staying its descendant, tied to the session by their inherited `CLAUDE_PID` and decided by the project's rules in `.claude/dashboard.json`: closed, kept, or put to the next session to ask about
+    - `proc_env.rs` — reading another process's creation time, command line and session variables (PEB on Windows, `KERN_PROCARGS2` on macOS), keeping only the variables that tie it to a session
     - `session_leftovers.rs` — stops what a session left running once its row's last member is gone: the dev servers announced for the row with their tailnet fronts, and each agent's descendants as the reaper's last process table showed them
     - `waiting_settle.rs` — settles a `waiting` row to `done` once its killed background task can no longer report
     - `idle_close.rs` — closes a session, and the terminal tab it runs in where one on this machine shows it, once it has sat clean past `idle_close_ms`
@@ -181,7 +183,7 @@ Under the repo root `claude-code-dashboard/`:
 ### Where state lives at runtime
 
 - **In-memory** — `AppState` (local and remote sessions) and `ConfigState` (config) via `tauri::State`, alongside the other managed stores the frontend and the HTTP routes read.
-- **On disk** — `config.json`, `widget.jsonl`, `prompt_history.json`, `session_chat_ids.json`, `custom_names.json`, `agterm_workspaces.json`, `alive_stamp.json`, `project_renames.json`, `dev_servers.json`, `usage_history.jsonl`, `usage_cache.json`, `token_history.jsonl`, `token_scan_cursor.json`, and the `remote_history/`, `remote_usage/` and `remote_tokens/` directories under `app_data_dir()`:
+- **On disk** — `config.json`, `widget.jsonl`, `prompt_history.json`, `session_chat_ids.json`, `custom_names.json`, `agterm_workspaces.json`, `alive_stamp.json`, `project_renames.json`, `dev_servers.json`, `leftover_history.json`, `pending_leftovers.json`, `leftover_asks.json`, `usage_history.jsonl`, `usage_cache.json`, `token_history.jsonl`, `token_scan_cursor.json`, and the `remote_history/`, `remote_usage/` and `remote_tokens/` directories under `app_data_dir()`:
   - Windows: `%APPDATA%\com.anothersava.claude-code-dashboard\`
   - macOS: `~/Library/Application Support/com.anothersava.claude-code-dashboard/`
 

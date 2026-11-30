@@ -160,6 +160,14 @@ fn tick(app: &AppHandle, adapter: &dyn TerminalAdapter, logged: &mut HashMap<Str
         if !unchanged {
             continue;
         }
+        // A process the session started with no rule keeps the session open
+        // until it has one; the session is asked (`leftovers::hold_close`).
+        if let Some(labels) = crate::leftovers::hold_close(app, &row) {
+            if logged.insert(row.clone(), "leftovers_unruled") != Some("leftovers_unruled") {
+                tracing::info!(chat_id = %row, decision = "idle_close", outcome = "leftovers_unruled", terminal = adapter.name(), processes = ?labels, "decision");
+            }
+            continue;
+        }
         let idle_ms = now.saturating_sub(session.state_entered_at);
         match adapter.close_session(&key) {
             Ok(()) => {

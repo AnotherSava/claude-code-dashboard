@@ -16,6 +16,7 @@ mod idle_awake;
 mod idle_close;
 mod json_store;
 mod label_policy;
+mod leftovers;
 mod lid_awake;
 mod liveness;
 mod liveness_reaper;
@@ -25,6 +26,7 @@ mod membership;
 mod nonce_store;
 mod notifications;
 mod peer_message;
+mod proc_env;
 mod project_rename;
 mod received_messages;
 mod prompt_history;
@@ -324,6 +326,7 @@ pub fn run() {
             terminals::stale_check::spawn(app.handle().clone());
             terminals::labels::spawn(app.handle().clone());
             dev_servers::spawn(app.handle().clone());
+            leftovers::spawn(app.handle().clone());
 
             let handle = app.handle().clone();
             tauri::async_runtime::spawn(async move {
@@ -494,6 +497,7 @@ pub fn run() {
     app.manage(session_control::ControlMarks::new(
         app_data.join(session_control::FILE_NAME),
     ));
+    app.manage(leftovers::Leftovers::new(&app_data));
     app.manage(received_messages::ReceivedMessages::new(
         app_data.join(received_messages::FILE_NAME),
     ));

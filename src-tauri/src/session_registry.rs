@@ -451,6 +451,14 @@ impl SessionRegistry {
         }
     }
 
+    /// The working directory and session id of the live record for `pid`,
+    /// `None` where no live record is that pid's or the registry could not be
+    /// read. What `leftovers` remembers a row's members by.
+    pub fn record_of_pid(&self, pid: u32, now: i64) -> Option<(String, Option<String>)> {
+        let mut cached = self.cached.lock().unwrap();
+        Self::refresh(&mut cached, now)?.iter().find(|r| r.pid == pid).map(|r| (r.cwd.clone(), r.session_id.clone()))
+    }
+
     /// Drop the cache, so the next read re-scans.
     ///
     /// Needed by exactly one caller: the poll that waits for a session

@@ -79,6 +79,11 @@ pub fn spawn(app: AppHandle) {
             if let Some(tracked) = app.try_state::<crate::session_leftovers::Tracked>() {
                 tracked.record(&table, &pairs);
             }
+            // And remembers each member with its creation time, which is what a
+            // process that outlived its session is tied back to (`leftovers`).
+            if let Some(rules) = app.try_state::<crate::leftovers::Leftovers>() {
+                rules.note_members(&app, &pairs, crate::commands::now_ms());
+            }
 
             let mut judged: BTreeMap<String, Vec<u32>> = BTreeMap::new();
             for pair in &pairs {

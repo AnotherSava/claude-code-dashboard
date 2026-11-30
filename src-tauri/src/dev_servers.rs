@@ -95,6 +95,24 @@ pub struct SharedServer {
     pub announced_at: i64,
 }
 
+/// A process a session started that outlives it, as `leftovers` hands it
+/// over for the session's line: never opened, only named.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct LocalDaemon {
+    /// The dashboard row whose session started it.
+    pub row: String,
+    /// The terminal session it was started in, where its line is shown.
+    pub session: Option<String>,
+    pub label: String,
+}
+
+/// A [`LocalDaemon`] as it rides the sync push, for a peer showing that row.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct SharedDaemon {
+    pub row: String,
+    pub label: String,
+}
+
 /// One server the chord can be offered for a session.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Offered {
@@ -120,6 +138,10 @@ struct Held {
     /// session address, with the device they run on. What the chord is answered
     /// from on a `⇄` tab.
     tabs: BTreeMap<String, (String, Vec<SharedServer>)>,
+    /// This machine's leftover processes to name, from `leftovers`.
+    daemons: Vec<LocalDaemon>,
+    /// Each peer's leftover processes as its last push listed them.
+    remote_daemons: HashMap<String, Vec<SharedDaemon>>,
     /// A pass is wanted before the timed one: a server was announced, a
     /// peer's list changed, or servers were stopped. Kept beside the list
     /// rather than left to the condvar, so a wake that arrives while a pass is
@@ -130,7 +152,7 @@ struct Held {
 impl DevServers {
     pub fn new(path: PathBuf) -> Self {
         let data = json_store::load(&path, "dev server list");
-        Self { path, held: Mutex::new(Held { servers: data, remote: HashMap::new(), tabs: BTreeMap::new(), pass_wanted: false }), wake: Condvar::new() }
+        Self { path, held: Mutex::new(Held { servers: data, remote: HashMap::new(), tabs: BTreeMap::new(), daemons: Vec::new(), remote_daemons: HashMap::new(), pass_wanted: false }), wake: Condvar::new() }
     }
 
     /// Record a server and wake the worker, so its line appears now rather
@@ -158,6 +180,36 @@ impl DevServers {
         self.wake_locked(&mut held);
     }
 
+    /// Replace this machine's leftover processes, waking the worker only when
+    /// that changed anything.
+    pub fn set_daemons(&self, daemons: Vec<LocalDaemon>) {
+        let mut held = self.held.lock().unwrap();
+        if held.daemons == daemons {
+            return;
+        }
+        held.daemons = daemons;
+        self.wake_locked(&mut held);
+    }
+
+    /// Replace one peer's leftover processes with what its push lists.
+    pub fn set_remote_daemons(&self, device: &str, daemons: Vec<SharedDaemon>) {
+        let mut held = self.held.lock().unwrap();
+        if held.remote_daemons.get(device).map(Vec::as_slice).unwrap_or(&[]) == daemons.as_slice() {
+            return;
+        }
+        if daemons.is_empty() {
+            held.remote_daemons.remove(device);
+        } else {
+            held.remote_daemons.insert(device.to_string(), daemons);
+        }
+        self.wake_locked(&mut held);
+    }
+
+    /// This machine's leftover processes, for the sync push.
+    pub fn shared_daemons(&self) -> Vec<SharedDaemon> {
+        self.held.lock().unwrap().daemons.iter().map(|d| SharedDaemon { row: d.row.clone(), label: d.label.clone() }).collect()
+    }
+
     /// The servers this machine announced that a peer can show: those
     /// recorded with a row.
     pub fn shared(&self) -> Vec<SharedServer> {
@@ -170,6 +222,14 @@ impl DevServers {
     pub fn ports_of_row(&self, row: &str) -> Vec<u16> {
         let held = self.held.lock().unwrap();
         held.servers.iter().filter(|s| s.row.as_deref() == Some(row)).map(|s| s.port).collect()
+    }
+
+    /// The port of every server this machine recorded, so
+    /// [`crate::leftovers`] leaves each server's processes to
+    /// [`crate::session_leftovers`]' stop by port rather than judging them by
+    /// rule.
+    pub fn ports(&self) -> Vec<u16> {
+        self.held.lock().unwrap().servers.iter().map(|s| s.port).collect()
     }
 
     /// Wake the worker for a pass now, after something stopped servers.
@@ -201,10 +261,6 @@ impl DevServers {
 
     fn snapshot(&self) -> Vec<DevServer> {
         self.held.lock().unwrap().servers.clone()
-    }
-
-    fn remote_snapshot(&self) -> HashMap<String, Vec<SharedServer>> {
-        self.held.lock().unwrap().remote.clone()
     }
 
     fn set_tabs(&self, tabs: BTreeMap<String, (String, Vec<SharedServer>)>) {
@@ -265,21 +321,32 @@ fn lines(servers: &[DevServer]) -> BTreeMap<String, Vec<u16>> {
     out
 }
 
-/// Which tabs render a peer's row that has servers, and those servers with
-/// their device. A tab is joined by its badged title alone, the rule
-/// `attention::resolve_row` answers with [`NamedBy::RemoteTitle`]: a title
-/// naming a local row, or none, or two rows equally, shows nothing.
-fn remote_tabs(targets: &[ServerTarget], rows: &[AgentSession], remote: &HashMap<String, Vec<SharedServer>>) -> BTreeMap<String, (String, Vec<SharedServer>)> {
+/// Which of the tabs [`remote_rows`] joined render a peer's row that has
+/// servers, and those servers with their device.
+fn remote_tabs(peer_rows: &BTreeMap<String, (String, String)>, remote: &HashMap<String, Vec<SharedServer>>) -> BTreeMap<String, (String, Vec<SharedServer>)> {
+    let mut out = BTreeMap::new();
+    for (session, (device, raw)) in peer_rows {
+        let found: Vec<SharedServer> = remote.get(device).into_iter().flatten().filter(|s| &s.row == raw).cloned().collect();
+        if !found.is_empty() {
+            out.insert(session.clone(), (device.clone(), found));
+        }
+    }
+    out
+}
+
+/// Each tab rendering a peer's row, with that row's device and its id on the
+/// device. Shared by the servers and the leftover processes a tab shows. A tab
+/// is joined by its badged title alone, the rule `attention::resolve_row`
+/// answers with [`NamedBy::RemoteTitle`]: a title naming a local row, or none,
+/// or two rows equally, shows nothing.
+fn remote_rows(targets: &[ServerTarget], rows: &[AgentSession]) -> BTreeMap<String, (String, String)> {
     let mut out = BTreeMap::new();
     for t in targets {
         let tab = TerminalSession { cwd: None, title: t.title.clone() };
         let crate::attention::Resolved::Row(id, NamedBy::RemoteTitle) = crate::attention::resolve_row(&tab, rows, None) else { continue };
         let Some(device) = rows.iter().find(|r| r.id == id).and_then(|r| r.origin.clone()) else { continue };
         let Some(raw) = crate::sync::raw_id(&id, &device) else { continue };
-        let found: Vec<SharedServer> = remote.get(&device).into_iter().flatten().filter(|s| s.row == raw).cloned().collect();
-        if !found.is_empty() {
-            out.insert(t.session.clone(), (device, found));
-        }
+        out.insert(t.session.clone(), (device, raw.to_string()));
     }
     out
 }
@@ -331,28 +398,57 @@ fn pass(store: &DevServers, adapter: Option<&dyn TerminalAdapter>, rows: impl Fn
     let mut gone: Vec<(Option<String>, u16)> = stopped.iter().map(|s| (s.session.clone(), s.port)).collect();
     if let Some(adapter) = adapter {
         let mut wanted = lines(&alive);
-        let remote = store.remote_snapshot();
+        let (remote, local_daemons, remote_daemons) = {
+            let held = store.held.lock().unwrap();
+            (held.remote.clone(), held.daemons.clone(), held.remote_daemons.clone())
+        };
+        let mut daemons: BTreeMap<String, Vec<String>> = BTreeMap::new();
+        for d in &local_daemons {
+            if let Some(session) = &d.session {
+                daemons.entry(session.clone()).or_default().push(d.label.clone());
+            }
+        }
         // A listing that failed keeps the tabs of the last pass, so one
         // unanswered walk does not blink every peer's line off.
-        let tabs = if remote.is_empty() { BTreeMap::new() } else { adapter.server_targets().map(|t| remote_tabs(&t, &rows(), &remote)).unwrap_or_else(|| store.held.lock().unwrap().tabs.clone()) };
+        let (tabs, peer_rows) = if remote.is_empty() && remote_daemons.is_empty() {
+            (BTreeMap::new(), BTreeMap::new())
+        } else {
+            match adapter.server_targets() {
+                Some(t) => {
+                    let peer_rows = remote_rows(&t, &rows());
+                    (remote_tabs(&peer_rows, &remote), peer_rows)
+                }
+                None => (store.held.lock().unwrap().tabs.clone(), BTreeMap::new()),
+            }
+        };
         for (session, (_, servers)) in &tabs {
             let ports = wanted.entry(session.clone()).or_default();
             ports.extend(servers.iter().map(|s| s.port));
             ports.sort_unstable();
             ports.dedup();
         }
-        // A tab is in `tabs` only when its title wore the remote badge.
-        let badged: BTreeSet<String> = tabs.keys().cloned().collect();
+        for (session, (device, raw)) in &peer_rows {
+            let labels: Vec<String> = remote_daemons.get(device).into_iter().flatten().filter(|d| &d.row == raw).map(|d| d.label.clone()).collect();
+            if !labels.is_empty() {
+                daemons.entry(session.clone()).or_default().extend(labels);
+            }
+        }
+        // A tab is badged only when its title wore the remote badge.
+        let badged: BTreeSet<String> = tabs.keys().chain(peer_rows.keys()).cloned().collect();
         store.set_tabs(tabs);
+        for session in daemons.keys() {
+            wanted.entry(session.clone()).or_default();
+        }
         let cleared: Vec<String> = shown.iter().filter(|s| !wanted.contains_key(*s)).cloned().collect();
         for session in cleared {
             // A clear that fails leaves the line to expire by itself.
-            let _ = adapter.show_servers(&session, &[], false, EXPIRE);
+            let _ = adapter.show_servers(&session, &[], &[], false, EXPIRE);
             shown.remove(&session);
             failing.remove(&session);
         }
         for (session, ports) in &wanted {
-            match adapter.show_servers(session, ports, badged.contains(session), EXPIRE) {
+            let labels = daemons.get(session).map(Vec::as_slice).unwrap_or(&[]);
+            match adapter.show_servers(session, ports, labels, badged.contains(session), EXPIRE) {
                 Ok(ServersShown::Shown) => {
                     shown.insert(session.clone());
                     failing.remove(session);
@@ -427,7 +523,7 @@ mod tests {
         fn poll(&mut self, _now_ms: i64) -> Vec<crate::terminals::Observation> {
             Vec::new()
         }
-        fn show_servers(&self, session: &str, ports: &[u16], badged: bool, _expire_after: Duration) -> Result<ServersShown, String> {
+        fn show_servers(&self, session: &str, ports: &[u16], _daemons: &[String], badged: bool, _expire_after: Duration) -> Result<ServersShown, String> {
             self.writes.lock().unwrap().push((session.to_string(), ports.to_vec()));
             if badged {
                 self.badged.lock().unwrap().push(session.to_string());
@@ -486,7 +582,7 @@ mod tests {
         let rows = vec![synced("CHROME", "scheduler"), synced("CHROME", "web")];
         let remote: HashMap<String, Vec<SharedServer>> = [("CHROME".to_string(), vec![shared("scheduler", 5173, Some("https://x.ts.net:8443"), 1), shared("web", 3000, None, 2)])].into();
         let targets = vec![target("T1", "⇄ 🟢 scheduler"), target("T2", "🟢 scheduler"), target("T3", "⇄ 🔵 other")];
-        let got = remote_tabs(&targets, &rows, &remote);
+        let got = remote_tabs(&remote_rows(&targets, &rows), &remote);
         assert_eq!(got.len(), 1, "only the badged title naming a synced row with servers");
         assert_eq!(got.get("T1"), Some(&("CHROME".to_string(), vec![shared("scheduler", 5173, Some("https://x.ts.net:8443"), 1)])));
     }
@@ -505,7 +601,7 @@ mod tests {
         assert!(offered.iter().all(|o| o.device.as_deref() == Some("CHROME")));
         let closed = recorder(vec!["T1".to_string()], vec![target("T1", "⇄ ✋ scheduler")]);
         pass(&store, Some(&closed), || vec![synced("CHROME", "scheduler")], &mut shown, &mut HashMap::new());
-        assert_eq!(store.remote_snapshot().get("CHROME").map(Vec::len), Some(2), "the peer's servers are the peer's to forget");
+        assert_eq!(store.held.lock().unwrap().remote.get("CHROME").map(Vec::len), Some(2), "the peer's servers are the peer's to forget");
         let _ = std::fs::remove_file(path);
     }
 

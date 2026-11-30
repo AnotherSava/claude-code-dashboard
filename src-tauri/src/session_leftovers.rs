@@ -71,7 +71,16 @@ pub fn on_session_end(app: &AppHandle, row: &str) {
     let app = app.clone();
     std::thread::spawn(move || {
         let stopped_servers = !leftovers.ports.is_empty();
+        let row = leftovers.row.clone();
+        // Read before the kills below: once a dev server's listener is gone,
+        // nothing finds the rest of its tree, which the rules would then judge.
+        let served = if stopped_servers { crate::liveness::process_table().map(|t| crate::leftovers::served_pids(&t, &leftovers.ports)).unwrap_or_default() } else { HashSet::new() };
         leftovers.stop();
+        // What outlived the session without staying its descendant, decided by
+        // the project's rules (`crate::leftovers`).
+        if let Some(rules) = app.try_state::<crate::leftovers::Leftovers>() {
+            rules.at_end(&row, &served);
+        }
         // The dev-server worker forgets each stopped server and removes its
         // tailnet front. Woken now, it catches a server that has already shut
         // down; one still closing after SIGTERM answers this check and is
@@ -122,18 +131,14 @@ impl Leftovers {
         // A listener's tree may hold workers started after it; a recorded
         // process is killed alone, since its tree was listed and a tree kill
         // could reach this dashboard if a deploy under the agent started it.
-        let mut refused: Vec<(u32, String)> = listeners.iter().filter_map(|&pid| kill(pid, true).err().map(|e| (pid, e))).collect();
-        refused.extend(pids.iter().filter_map(|&pid| kill(pid, false).err().map(|e| (pid, e))));
-        // A process that exited between the table read and its kill refuses
-        // the kill yet is stopped, so only one still running counts.
-        let after = if refused.is_empty() { None } else { crate::liveness::process_table() };
-        let failed: Vec<String> = still_running(refused, &table, after.as_deref()).into_iter().map(|(pid, e)| format!("{pid}: {e}")).collect();
+        let kills: Vec<(u32, bool)> = listeners.iter().map(|&pid| (pid, true)).chain(pids.iter().map(|&pid| (pid, false))).collect();
+        let failed: Vec<String> = kill_all(&kills, &table).into_iter().map(|(pid, e)| format!("{pid}: {e}")).collect();
         tracing::info!(chat_id = %self.row, decision = "session_leftovers", outcome = if failed.is_empty() { "stopped" } else { "stop_failed" }, ports = ?self.ports, ?listeners, ?pids, ?failed, "stopped what the ended session left running");
     }
 }
 
 /// Every process below `roots` in `table`, the roots themselves excluded.
-fn descendants(table: &[Proc], roots: &[u32]) -> Vec<Proc> {
+pub(crate) fn descendants(table: &[Proc], roots: &[u32]) -> Vec<Proc> {
     let mut children: HashMap<u32, Vec<&Proc>> = HashMap::new();
     for p in table {
         // A process listed as its own parent (pid 0 on Windows) would loop.
@@ -157,7 +162,7 @@ fn descendants(table: &[Proc], roots: &[u32]) -> Vec<Proc> {
 
 /// This process, its ancestors and its descendants, which nothing here may
 /// kill: on Windows a deploy run by an agent starts the dashboard below it.
-fn own_lineage(table: &[Proc], me: u32) -> HashSet<u32> {
+pub(crate) fn own_lineage(table: &[Proc], me: u32) -> HashSet<u32> {
     let parents: HashMap<u32, u32> = table.iter().map(|p| (p.pid, p.ppid)).collect();
     let mut out: HashSet<u32> = descendants(table, &[me]).iter().map(|p| p.pid).collect();
     let mut at = me;
@@ -190,8 +195,19 @@ fn still_running(refused: Vec<(u32, String)>, before: &[Proc], after: Option<&[P
     refused.into_iter().filter(|(pid, _)| live.contains(pid) || !known.iter().any(|p| p.pid == *pid)).collect()
 }
 
+/// Kill each `(pid, tree)`, as [`kill`] does, and answer the refusals whose
+/// process still runs. A process that exited between `before` was read and its
+/// kill refuses the kill yet is stopped, so a refusal is judged against a fresh
+/// table by [`still_running`]. Shared with [`crate::leftovers`], whose rules
+/// stop processes too.
+pub(crate) fn kill_all(kills: &[(u32, bool)], before: &[Proc]) -> Vec<(u32, String)> {
+    let refused: Vec<(u32, String)> = kills.iter().filter_map(|&(pid, tree)| kill(pid, tree).err().map(|e| (pid, e))).collect();
+    let after = if refused.is_empty() { None } else { crate::liveness::process_table() };
+    still_running(refused, before, after.as_deref())
+}
+
 /// The pids listening on TCP `port` on this machine.
-fn listening_pids(port: u16) -> Vec<u32> {
+pub(crate) fn listening_pids(port: u16) -> Vec<u32> {
     #[cfg(windows)]
     let cmd = {
         let mut c = Command::new("netstat");

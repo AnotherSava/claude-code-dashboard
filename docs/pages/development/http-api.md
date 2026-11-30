@@ -494,6 +494,7 @@ Before any key is sent, the dashboard reads the session's composer and refuses w
 | `409`  | `refused` | `terminal_unreadable` | the terminal could not be asked for its sessions |
 | `409`  | `refused` | `no_session`, `same_label`, `shared_title` | no tab title names the row, or more than one does |
 | `409`  | `refused` | `typing_refused` | the terminal refused: a draft, no composer, the session in front, an overlay, a bare shell or an exited pane, a tmux session with several panes, or a read-back that did not match; or, after `/exit` was typed, an agent still running at 30 seconds, a terminal that could not be read to tell, or a tab that would not close; `detail` says which |
+| `409`  | `refused` | `leftovers_unruled` | an `/exit` would end a session that started processes its project has no close/keep rule for; the session has been sent a message asking its user and recording the rules, so send `/exit` again once it has (`detail` lists the processes) |
 
 Every answer is `{"outcome", "row", "reason", "detail"}`, with `row` empty where the request named no row, or was refused before its target was read (`unknown_command`, `no_target`). Logged as `decision = "session_command"` with the row, the `outcome`, the `command` and, on a refusal, the `reason`.
 
@@ -559,6 +560,8 @@ Records a dev server on this machine, the terminal session it was started from a
 
 Every field but `port` is optional. `session` is the terminal session's own address from its environment, which only a process started inside an agterm session has. `claude_session` is the Claude Code session that ran the script; it names the row exactly, through the row that session is anchored to, and `dir` derives the row where it is not anchored. `url` is the address that opens the server from another machine, the tailnet front the script published. An announcement needs a session or a row to show the server on.
 
+The same line also names, after a `⚙`, the processes a session started that outlive it (`leftovers.rs`): every one no project rule covers yet, and every one a rule shows, which a `close` rule does unless it says `"show": false` and a `keep` rule does only where it says `"show": true`. A dev server announced here is never among them. They ride the sync push as `leftovers` beside `dev_servers`, so a `⇄` tab names them too.
+
 One port is one server on this machine, so an announcement replaces whatever held the port before. Nothing announces a stop: every 15 seconds, and at once after an announcement, the dashboard connects to each announced port on both loopbacks and forgets one that refuses, removing the tailnet front its `url` names where that still proxies to the port. Where the terminal has a line to write, which today is agterm on macOS, it then rewrites each session's line with a 45-second expiry, so a dashboard that stops leaves nothing claiming a server runs, and forgets a server whose session agterm says no longer exists. Announcements are kept in `dev_servers.json`, since a server outlives a dashboard restart. When the last session of a server's row ends, the dashboard stops whatever listens on its port, with that process's children, and checks the port again straight away, which forgets the server and removes its front once it has shut down, or at the next 15-second check for a server still closing; `stop_session_processes` off leaves it running, and so does an announcement that named no row.
 
 A server recorded with a row rides the [sync push](#post-apisync) to the user's other machines, which never check its port themselves. There the dashboard finds each agterm tab whose `⇄`-badged title names that synced row, and puts the server's port on that tab's line too. Carries the loopback `Host` gate on top of the `Origin` check.
@@ -609,6 +612,9 @@ A peer pushes its local sessions. The body is a full snapshot of the sender's se
   ],
   "dev_servers": [
     { "row": "my-app", "port": 5173, "url": "https://my-laptop.example.ts.net:8443", "announced_at": 1791082748306 }
+  ],
+  "leftovers": [
+    { "row": "my-app", "label": "HD-Adb 84160" }
   ]
 }
 ```
@@ -622,6 +628,8 @@ The push carries **no dialog, usage or token content** — only a full metadata 
 `renames` lists the projects the sender [renamed](#post-apiprojectrename) in the last 30 days, as raw ids, oldest first. Before seeding dialogs, the receiver applies each rename it has not applied yet, in order of `at`: its stored copy of `{device_name}/{from}` and its own custom name for that row move to `{device_name}/{to}`, and where a dialog under the new id is already held both are kept. It remembers the newest `at` applied per device, so the repetition on every push, which lets a peer that was offline catch up, never re-applies a rename to an id that has come back into use. A peer on an older build ignores the field.
 
 `dev_servers` lists the [dev servers](#post-apidev-server) the sender announced with a row whose port still answered there, each under the sender's raw row id, with the tailnet `url` that opens it, or `null`. The receiver replaces its list for that device wholesale on every push and shows the ports on the `⇄` tab rendering that row; it never checks them, since they run on the sender. `announced_at` is on the sender's clock and only orders that sender's servers. A peer on an older build sends nothing and shows nothing.
+
+`leftovers` lists the processes the sender's sessions started that outlive them and that its session lines name after a `⚙` (see [`POST /api/dev-server`](#post-apidev-server)), each under the sender's raw row id with the label the line shows, the executable's name and its pid. The receiver replaces its list for that device wholesale on every push and names them on the `⇄` tab rendering that row. A peer on an older build sends nothing and shows nothing.
 
 `origin_label` is the name the sender's own terminal tab carries for that session, present only where the sender renamed it. It is not a name to display — the receiver's own rename still wins there — but a tab on the receiver that reaches the sender's agent over SSH or tmux carries *that* string, so without it the receiver could not join such a tab to the row it names. `null` where the sender has not renamed the row, whose tab then shows an id the receiver already derives.
 

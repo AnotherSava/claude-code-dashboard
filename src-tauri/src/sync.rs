@@ -177,6 +177,13 @@ pub struct SyncPush {
     /// `token_tip` has one.
     #[serde(default)]
     pub dev_servers: Vec<crate::dev_servers::SharedServer>,
+    /// The processes this machine's sessions started that outlive them, each
+    /// unruled one and each a project rule shows (a kept process is hidden
+    /// unless its rule says `show`), so a peer can name them on the tab it
+    /// renders that row in (`crate::leftovers`). `serde(default)` for the
+    /// reason `token_tip` has one.
+    #[serde(default)]
+    pub leftovers: Vec<crate::dev_servers::SharedDaemon>,
 }
 
 /// One live session from a peer's Claude Code registry.
@@ -640,6 +647,7 @@ async fn post_sync(
     let registry_sessions = push.registry_sessions.take();
     if let Some(servers) = app.try_state::<crate::dev_servers::DevServers>() {
         servers.set_remote(&push.device_name, std::mem::take(&mut push.dev_servers));
+        servers.set_remote_daemons(&push.device_name, std::mem::take(&mut push.leftovers));
     }
     let pulls = {
         let mut remote = state.remote.lock().unwrap();
@@ -1879,6 +1887,7 @@ fn build_push(
         }),
         renames,
         dev_servers,
+        leftovers: Vec::new(),
     }
 }
 
@@ -1925,7 +1934,8 @@ async fn push_all(app: &AppHandle, client: &reqwest::Client) {
         .and_then(|r| r.live_sessions(cfg.projects_root.as_deref(), now_ms()));
     let renames = app.try_state::<crate::project_rename::RenameLog>().map(|log| log.recent(now_ms())).unwrap_or_default();
     let dev_servers = app.try_state::<crate::dev_servers::DevServers>().map(|s| s.shared()).unwrap_or_default();
-    let push = build_push(&cfg.sync.device_name, cfg.sync.listen_port, &sessions, usage_tip, token_tip, registry.as_deref(), cfg.attention_tracking, renames, dev_servers);
+    let mut push = build_push(&cfg.sync.device_name, cfg.sync.listen_port, &sessions, usage_tip, token_tip, registry.as_deref(), cfg.attention_tracking, renames, dev_servers);
+    push.leftovers = app.try_state::<crate::dev_servers::DevServers>().map(|s| s.shared_daemons()).unwrap_or_default();
     // Cycle breadcrumb: push cadence should never silently stop while peers
     // are configured — if the failure logs go quiet, this shows whether the
     // pusher loop itself is still alive.

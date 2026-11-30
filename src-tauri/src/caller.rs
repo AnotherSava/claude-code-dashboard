@@ -191,35 +191,53 @@ pub fn owners(conns: &[Conn], client: SocketAddr, server: SocketAddr, own_pid: u
 /// that could not be read.
 pub type CreatedAt<'a> = &'a dyn Fn(u32) -> Option<u64>;
 
-/// The nearest live Claude Code process at or above `pid`, walking parent
-/// links in `table`. Bounded and cycle-safe.
+/// The link check [`claude_ancestor`] needs on this platform: creation times
+/// on Windows, which reuses an exited parent's pid, and none on macOS.
+pub fn link_check() -> Option<CreatedAt<'static>> {
+    if cfg!(windows) {
+        Some(&crate::proc_env::created_at)
+    } else {
+        None
+    }
+}
+
+/// `pid` and the processes above it, nearest first, walking parent links in
+/// `table` up to and including the first live Claude Code process. Bounded
+/// and cycle-safe; it ends early at a pid missing from the table and at a link
+/// `created` refuses.
 ///
 /// `created` checks each link where the platform needs it. Windows keeps a
 /// process's parent pid after the parent exits and reuses the number, so an
 /// orphan's link can name an unrelated process started later, a `claude.exe`
-/// included, and the walk would name that session as the caller. A parent
-/// created after its child is that case, and so is a link whose times cannot
-/// be read, since then nothing rules it out: the walk stops at either and
-/// names no session. macOS hands an orphan to launchd, so its links stay true
-/// and it passes `None`.
-pub fn claude_ancestor(table: &[Proc], pid: u32, created: Option<CreatedAt>) -> Option<u32> {
+/// included. A parent created after its child is that case, and so is a link
+/// whose times cannot be read, since then nothing rules it out: the walk stops
+/// at either. macOS hands an orphan to launchd, so its links stay true and it
+/// passes `None`.
+pub fn ancestry(table: &[Proc], pid: u32, created: Option<CreatedAt>) -> Vec<u32> {
     let mut at = pid;
     let mut seen = Vec::new();
     while at != 0 && !seen.contains(&at) && seen.len() < 64 {
+        let Some(proc) = table.iter().find(|p| p.pid == at) else { break };
         seen.push(at);
-        let proc = table.iter().find(|p| p.pid == at)?;
         if liveness::is_claude_image(&proc.image) {
-            return Some(at);
+            break;
         }
         if let Some(created) = created {
             match (created(proc.ppid), created(at)) {
                 (Some(parent), Some(child)) if parent <= child => {}
-                _ => return None,
+                _ => break,
             }
         }
         at = proc.ppid;
     }
-    None
+    seen
+}
+
+/// The nearest live Claude Code process at or above `pid`, by [`ancestry`],
+/// so a stale link names no session.
+pub fn claude_ancestor(table: &[Proc], pid: u32, created: Option<CreatedAt>) -> Option<u32> {
+    let last = *ancestry(table, pid, created).last()?;
+    table.iter().any(|p| p.pid == last && liveness::is_claude_image(&p.image)).then_some(last)
 }
 
 /// The pure decision: from the connection's owners to the one session that
@@ -285,11 +303,7 @@ pub fn resolve(app: &AppHandle, conn: LoopbackConn, now: i64) -> Result<Resolved
         }
         other => other,
     };
-    #[cfg(windows)]
-    let created: Option<CreatedAt> = Some(&windows_tcp::created_at);
-    #[cfg(not(windows))]
-    let created: Option<CreatedAt> = None;
-    let (_, session) = identify(&owners, &table, created, &mut session_of, &|pid| members.row_of_pid(pid))?;
+    let (_, session) = identify(&owners, &table, link_check(), &mut session_of, &|pid| members.row_of_pid(pid))?;
     Ok(ResolvedSender { project: session.row, session_name: session.name, session_id: session.session_id, resolved_via: ResolvedVia::KernelPid })
 }
 
@@ -351,31 +365,6 @@ mod windows_tcp {
     #[link(name = "iphlpapi")]
     extern "system" {
         fn GetExtendedTcpTable(table: *mut core::ffi::c_void, size: *mut u32, order: i32, af: u32, class: u32, reserved: u32) -> u32;
-    }
-
-    const PROCESS_QUERY_LIMITED_INFORMATION: u32 = 0x1000;
-
-    #[link(name = "kernel32")]
-    extern "system" {
-        fn OpenProcess(access: u32, inherit: i32, pid: u32) -> isize;
-        fn GetProcessTimes(process: isize, creation: *mut u64, exit: *mut u64, kernel: *mut u64, user: *mut u64) -> i32;
-        fn CloseHandle(handle: isize) -> i32;
-    }
-
-    /// A process's creation time as a `FILETIME` count, or `None` where it
-    /// cannot be opened (gone, or protected).
-    pub fn created_at(pid: u32) -> Option<u64> {
-        // SAFETY: plain Win32 calls; the handle is closed on every path that opened it.
-        unsafe {
-            let handle = OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, 0, pid);
-            if handle == 0 {
-                return None;
-            }
-            let (mut creation, mut exit, mut kernel, mut user) = (0u64, 0u64, 0u64, 0u64);
-            let ok = GetProcessTimes(handle, &mut creation, &mut exit, &mut kernel, &mut user);
-            CloseHandle(handle);
-            (ok != 0).then_some(creation)
-        }
     }
 
     /// `MIB_TCPROW_OWNER_PID`. Addresses and ports are in network byte order
@@ -543,14 +532,6 @@ mod tests {
         slugs.sort_unstable();
         slugs.dedup();
         assert_eq!(slugs.len(), all.len());
-    }
-
-    /// The creation-time read the walk relies on answers for a live process.
-    #[cfg(windows)]
-    #[test]
-    fn a_live_process_reports_its_creation_time() {
-        assert!(windows_tcp::created_at(std::process::id()).is_some());
-        assert_eq!(windows_tcp::created_at(0), None, "the idle process cannot be opened");
     }
 
     #[test]

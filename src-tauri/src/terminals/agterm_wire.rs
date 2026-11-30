@@ -223,14 +223,23 @@ const SERVERS_INDENT: &str = "\u{2007}\u{2007}\u{2007}";
 /// a second hair space or a thin space overshoots by 1 px.
 const BADGED_SERVERS_INDENT: &str = "\u{2007}\u{2007}\u{2007}\u{2007}\u{2007}\u{200A}";
 
-/// The info line naming a session's running dev servers: a green `▶`, then
-/// the ports, sorted by the caller. Inline markdown, so it is sent with
-/// `--markdown`; a port is digits only, so nothing in it needs escaping.
-pub(crate) fn servers_line(ports: &[u16], badged: bool) -> String {
-    let noun = if ports.len() == 1 { "dev server" } else { "dev servers" };
-    let list: Vec<String> = ports.iter().map(|p| format!(":{p}")).collect();
+/// The info line naming a session's running dev servers, a green `▶` then
+/// the ports, and the other processes it started that outlive it, a `⚙` then
+/// each label, either part left out where it has nothing. Inline markdown, so
+/// it is sent with `--markdown`; a port is digits only and a label is limited
+/// by `leftovers::Related::label` to characters markdown leaves alone.
+pub(crate) fn servers_line(ports: &[u16], daemons: &[String], badged: bool) -> String {
+    let mut parts = Vec::new();
+    if !ports.is_empty() {
+        let noun = if ports.len() == 1 { "dev server" } else { "dev servers" };
+        let list: Vec<String> = ports.iter().map(|p| format!(":{p}")).collect();
+        parts.push(format!("^[▶](color: \"green\") {noun} {}", list.join(" ")));
+    }
+    if !daemons.is_empty() {
+        parts.push(format!("⚙ {}", daemons.join(", ")));
+    }
     let indent = if badged { BADGED_SERVERS_INDENT } else { SERVERS_INDENT };
-    format!("{indent}^[▶](color: \"green\") {noun} {}", list.join(" "))
+    format!("{indent}{}", parts.join(" · "))
 }
 
 /// The argv that sets `session`'s info line to [`servers_line`], expiring by
@@ -239,7 +248,7 @@ pub(crate) fn servers_line(ports: &[u16], badged: bool) -> String {
 ///
 /// No `--window`: agterm resolves a session id across windows, and the id
 /// arrives from the session's own environment with no window beside it.
-pub(crate) fn servers_argv(session: &str, ports: &[u16], badged: bool, hide_after_secs: u64) -> Vec<String> {
+pub(crate) fn servers_argv(session: &str, ports: &[u16], daemons: &[String], badged: bool, hide_after_secs: u64) -> Vec<String> {
     vec![
         "session".into(),
         "info".into(),
@@ -250,7 +259,7 @@ pub(crate) fn servers_argv(session: &str, ports: &[u16], badged: bool, hide_afte
         session.into(),
         "--json".into(),
         "--".into(),
-        servers_line(ports, badged),
+        servers_line(ports, daemons, badged),
     ]
 }
 
@@ -435,17 +444,19 @@ mod tests {
 
     #[test]
     fn a_servers_line_names_every_port_with_its_noun() {
-        assert_eq!(servers_line(&[5173], false), format!("{SERVERS_INDENT}^[▶](color: \"green\") dev server :5173"));
-        assert_eq!(servers_line(&[3000, 5173], false), format!("{SERVERS_INDENT}^[▶](color: \"green\") dev servers :3000 :5173"));
+        assert_eq!(servers_line(&[5173], &[], false), format!("{SERVERS_INDENT}^[▶](color: \"green\") dev server :5173"));
+        assert_eq!(servers_line(&[3000, 5173], &[], false), format!("{SERVERS_INDENT}^[▶](color: \"green\") dev servers :3000 :5173"));
     }
 
     #[test]
     fn the_servers_line_is_the_last_argument_after_every_option() {
-        let argv = servers_argv("S", &[5173], false, 45);
+        let argv = servers_argv("S", &[5173], &[], false, 45);
         let dash = argv.iter().position(|a| a == "--").unwrap();
         assert_eq!(dash, argv.len() - 2, "only the text follows `--`");
-        assert_eq!(argv[argv.len() - 1], servers_line(&[5173], false));
-        assert_eq!(servers_line(&[3940], true), format!("{BADGED_SERVERS_INDENT}^[▶](color: \"green\") dev server :3940"));
+        assert_eq!(argv[argv.len() - 1], servers_line(&[5173], &[], false));
+        assert_eq!(servers_line(&[3940], &[], true), format!("{BADGED_SERVERS_INDENT}^[▶](color: \"green\") dev server :3940"));
+        assert_eq!(servers_line(&[5173], &["HD-Adb 84160".into()], false), format!("{SERVERS_INDENT}^[▶](color: \"green\") dev server :5173 · ⚙ HD-Adb 84160"));
+        assert_eq!(servers_line(&[], &["HD-Adb 84160".into(), "node 7".into()], false), format!("{SERVERS_INDENT}⚙ HD-Adb 84160, node 7"));
         assert!(argv[..dash].windows(2).any(|w| w == ["--hide-after", "45"]));
         assert!(argv[..dash].windows(2).any(|w| w == ["--target", "S"]));
     }

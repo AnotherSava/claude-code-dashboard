@@ -64,6 +64,9 @@ pub enum Refusal {
     /// The adapter refused, with its sentence: a draft in the composer, no
     /// composer on screen, the read-back failing, the session in front.
     Typing(String),
+    /// An `/exit` would end a session that started processes its project
+    /// has no rule for; the session has been asked (`leftovers::hold_close`).
+    LeftoversUnruled(Vec<String>),
 }
 
 impl Refusal {
@@ -78,6 +81,7 @@ impl Refusal {
             Refusal::TerminalUnreadable => "terminal_unreadable",
             Refusal::Join(slug) => slug,
             Refusal::Typing(_) => "typing_refused",
+            Refusal::LeftoversUnruled(_) => "leftovers_unruled",
         }
     }
 
@@ -92,6 +96,10 @@ impl Refusal {
             Refusal::TerminalUnreadable => "the terminal could not be asked for its sessions".to_string(),
             Refusal::Join(slug) => labels::join_refusal(slug).to_string(),
             Refusal::Typing(why) => why.clone(),
+            Refusal::LeftoversUnruled(labels) => format!(
+                "the session started processes its project has no rule for ({}); the session has been asked to record one for each, so send /exit again once it has",
+                labels.join(", ")
+            ),
         }
     }
 
