@@ -18,6 +18,9 @@ claude repo's `lib.sh`/`attach.sh` for now; moving it here is a separate open id
 Since 2026-11-29 the same rule reaches agwinterm on Windows, through its fork's `session.tint`, which colours only the
 session name, so `icon`/`icon_and_name` placements land on the name there.
 
+Every model off the default shares the one `tab_tints.model` colour: on 2026-11-29 the user decided a Fable session
+keeps that shared purple rather than getting a colour of its own.
+
 **Why:** the Mac dashboard is the only process on the Mac that learns a Windows-hosted session's model (over sync),
 and one owner keeps the precedence rule in one place.
 
