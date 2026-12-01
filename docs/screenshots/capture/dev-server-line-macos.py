@@ -100,16 +100,19 @@ def announce(port: int, session: str) -> None:
     dash.post("/api/dev-server", {"port": port, "dir": str(dash.REPO), "session": session}, what="announce")
 
 
-def wait_for_line(window_id: str, session_id: str, port: int) -> None:
-    """Wait until agterm reports the session's info line naming the port, so the shot is never taken before the write."""
+def wait_for_line(window_id: str, session_id: str) -> None:
+    """Wait until agterm reports the session's dev server line, so the shot is never taken before the write.
+
+    The line names no port (`agterm_wire::servers_line`), so the wait matches its noun instead.
+    """
     deadline = time.monotonic() + LINE_WAIT_S
     while time.monotonic() < deadline:
         for workspace in dash.agtermctl("tree", "--window", window_id).get("tree", {}).get("workspaces", []):
             for session in workspace.get("sessions", []):
-                if session.get("id") == session_id and f":{port}" in json.dumps(session, ensure_ascii=False):
+                if session.get("id") == session_id and "dev server" in json.dumps(session, ensure_ascii=False):
                     return
         time.sleep(0.5)
-    raise dash.CaptureError(f"agterm showed no line naming :{port} on session {session_id} within {LINE_WAIT_S}s. Is the deployed dashboard new enough to serve /api/dev-server?")
+    raise dash.CaptureError(f"agterm showed no dev server line on session {session_id} within {LINE_WAIT_S}s. Is the deployed dashboard new enough to serve /api/dev-server?")
 
 
 def is_line_green(r: int, g: int, b: int, a: int) -> bool:
@@ -168,7 +171,7 @@ def capture(args: argparse.Namespace) -> int:
     server = serve(args.port)
     try:
         announce(args.port, args.session)
-        wait_for_line(window["id"], args.session, args.port)
+        wait_for_line(window["id"], args.session)
         time.sleep(0.5)
         selected = dash.selected_label(tree)
         raw = dash.probe_path(f"{FIGURE}-raw")
