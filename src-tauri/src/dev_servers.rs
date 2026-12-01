@@ -411,7 +411,6 @@ fn pass(store: &DevServers, adapter: Option<&dyn TerminalAdapter>, rows: impl Fn
         let front_error = front.and_then(Result::err);
         tracing::info!(decision = "dev_server", outcome = "stopped", port = s.port, dir = %s.dir, session = ?s.session, ?unpublished, ?front_error, "dev server stopped answering");
     }
-    let gone: Vec<(Option<String>, u16)> = stopped.iter().map(|s| (s.session.clone(), s.port)).collect();
     let mut detached: Vec<(Option<String>, u16)> = Vec::new();
     if let Some(adapter) = adapter {
         let mut wanted = lines(&alive);
@@ -497,6 +496,7 @@ fn pass(store: &DevServers, adapter: Option<&dyn TerminalAdapter>, rows: impl Fn
     if !detached.is_empty() {
         store.detach(&detached);
     }
+    let gone: Vec<(Option<String>, u16)> = stopped.iter().map(|s| (s.session.clone(), s.port)).collect();
     !gone.is_empty() && store.forget(&gone)
 }
 
