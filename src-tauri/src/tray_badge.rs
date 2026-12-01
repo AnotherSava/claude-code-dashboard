@@ -464,15 +464,14 @@ fn badge_text(pct: u32) -> String {
 }
 
 /// Whole-percent value (0..=100) for the bucket the badge tracks, or `None`
-/// when the badge is off or there's no fresh, usable reading.
+/// when the badge is off or the reading holds no such bucket.
+///
+/// Whether a reading is shown is decided once, by `usage_limits::poll_once`:
+/// a bucket it keeps is drawn whatever the status, as `LimitBar.svelte` draws
+/// it. It keeps the last buckets through a network failure (`keep_prev`) and,
+/// on a machine with no credentials, a held reading marked `Unavailable`; an
+/// expired token leaves none. So no status is checked here.
 fn badge_percent(badge: TrayBadge, usage: &UsageLimits) -> Option<u32> {
-    // On a transient network failure the poller keeps the last-known buckets
-    // visible (see `usage_limits::poll_once`'s `keep_prev`); mirror that here so
-    // the badge holds its last value instead of blanking on every blip. Auth /
-    // creds failures null the buckets, so the `?` below blanks those anyway.
-    if !matches!(usage.status, UsageStatus::Ok | UsageStatus::NetworkError) {
-        return None;
-    }
     let bucket = match badge {
         TrayBadge::None => return None,
         TrayBadge::FiveHourLight | TrayBadge::FiveHourNumber => usage.five_hour.as_ref(),
@@ -481,17 +480,12 @@ fn badge_percent(badge: TrayBadge, usage: &UsageLimits) -> Option<u32> {
     Some((bucket.utilization * 100.0).round().clamp(0.0, 100.0) as u32)
 }
 
-/// One-line tooltip with whatever buckets are available, falling back to the
-/// bare app name when usage is unknown.
+/// One-line tooltip with whatever buckets the poller kept (see
+/// `badge_percent`), falling back to the bare app name when it kept none.
+/// Buckets held under any status but `Ok` are tagged "(stale)", the tray's
+/// counterpart of `LimitBar.svelte`'s stale styling.
 fn tooltip(usage: &UsageLimits) -> String {
     let base = "Claude Code Dashboard";
-    // Keep the last-known buckets in the tooltip through a transient network
-    // failure (matching `badge_percent`), tagged "(stale)" so the staleness is
-    // legible — the poller's `keep_prev` relies on the tooltip carrying that
-    // signal. Auth / creds failures null the buckets → falls back to the name.
-    if !matches!(usage.status, UsageStatus::Ok | UsageStatus::NetworkError) {
-        return base.to_string();
-    }
     let mut parts = Vec::new();
     if let Some(b) = &usage.five_hour {
         parts.push(format!("5h {}%", (b.utilization * 100.0).round() as u32));
@@ -502,7 +496,7 @@ fn tooltip(usage: &UsageLimits) -> String {
     if parts.is_empty() {
         base.to_string()
     } else {
-        let suffix = if usage.status == UsageStatus::NetworkError { " (stale)" } else { "" };
+        let suffix = if usage.status == UsageStatus::Ok { "" } else { " (stale)" };
         format!("{base} — {}{suffix}", parts.join(" · "))
     }
 }
@@ -594,9 +588,18 @@ mod tests {
     }
 
     #[test]
+    fn badge_percent_holds_a_reading_kept_without_credentials() {
+        // Logged out, the poller keeps the held reading marked Unavailable, and
+        // the widget's bars still draw it, so the badge does too.
+        let mut signed_out = usage_ok(Some(0.5), None);
+        signed_out.status = UsageStatus::Unavailable;
+        assert_eq!(badge_percent(TrayBadge::FiveHourNumber, &signed_out), Some(50));
+    }
+
+    #[test]
     fn badge_percent_none_when_auth_expired_or_missing() {
-        // Auth expiry blanks the badge — the poller nulls the buckets there.
-        let mut expired = usage_ok(Some(0.5), None);
+        // Auth expiry blanks the badge — the poller keeps no buckets there.
+        let mut expired = usage_ok(None, None);
         expired.status = UsageStatus::AuthExpired;
         assert_eq!(badge_percent(TrayBadge::FiveHourNumber, &expired), None);
 
@@ -635,8 +638,13 @@ mod tests {
         netdown.status = UsageStatus::NetworkError;
         assert_eq!(tooltip(&netdown), "Claude Code Dashboard — 5h 42% · 7d 18% (stale)");
 
-        // Auth expiry falls back to the bare name.
-        let mut down = usage_ok(Some(0.42), Some(0.18));
+        // A reading kept after a logout is shown, tagged stale too.
+        let mut signed_out = usage_ok(Some(0.42), Some(0.18));
+        signed_out.status = UsageStatus::Unavailable;
+        assert_eq!(tooltip(&signed_out), "Claude Code Dashboard — 5h 42% · 7d 18% (stale)");
+
+        // Auth expiry keeps no buckets, so it falls back to the bare name.
+        let mut down = usage_ok(None, None);
         down.status = UsageStatus::AuthExpired;
         assert_eq!(tooltip(&down), "Claude Code Dashboard");
     }

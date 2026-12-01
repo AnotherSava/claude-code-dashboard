@@ -41,7 +41,8 @@ pub struct UsageLimits {
     /// (`UsageLimits::peer_due_at`). On a machine with no credentials it also
     /// decides what is shown: `poll_once` keeps a peer's reading on screen past
     /// due, also one replayed from the cache after a restart, while a reading
-    /// without a source is blanked to `Unavailable`.
+    /// without a source stays on screen marked `Unavailable`, which asks the
+    /// user to sign in.
     #[serde(skip)]
     pub source: Option<String>,
 }
@@ -733,7 +734,13 @@ fn reset_delay_seconds(app: &AppHandle) -> u64 {
 /// polls first and its new reading, pushed the moment it is taken, arrives well
 /// inside the margin; only a peer that has gone quiet (asleep, closed) lets it
 /// run out, and then this machine polls and becomes the owner.
-const PEER_READING_MARGIN_MS: i64 = MIN_POLL_SECS as i64 * 1000;
+///
+/// It must outlast the owner's own late poll. A first expired-token sighting
+/// defers the owner's poll by one [`MIN_POLL_SECS`] tick, so a margin of one
+/// tick put both machines on the endpoint in the same second, and the second
+/// one drew an hour's `Retry-After` (2026-12-01). Three ticks leave the
+/// deferred poll and its push two minutes to arrive.
+const PEER_READING_MARGIN_MS: i64 = 3 * MIN_POLL_SECS as i64 * 1000;
 
 /// Epoch ms at which a peer's reading stops standing in for a local poll: when
 /// this machine would have polled next had it taken the reading itself, plus
@@ -932,8 +939,9 @@ fn held_or_replayed(held: UsageLimits, cache: Option<&UsageCacheStore>, status: 
 }
 
 /// Returns the seconds the loop must sleep in place of its own schedule, or
-/// `None` to schedule as usual. Only a held peer reading answers one (see
-/// [`held_peer_reading_sleep_secs`]).
+/// `None` to schedule as usual. Only a reading held without credentials
+/// answers one: a peer's until it turns stale (see
+/// [`held_peer_reading_sleep_secs`]), this machine's own a full interval.
 async fn poll_once(app: &AppHandle, client: &reqwest::Client) -> Option<u64> {
     let state = app.try_state::<UsageLimitsState>()?;
     let cache = app.try_state::<UsageCacheStore>();
@@ -1023,17 +1031,29 @@ async fn poll_once(app: &AppHandle, client: &reqwest::Client) -> Option<u64> {
         }
         Err(CredsError::Missing | CredsError::Unreadable) => {
             state.saw_expired_last_poll.store(false, Ordering::SeqCst);
-            // A machine with no credentials of its own has only a peer's
-            // readings to show, and the peer can go quiet for an hour (a 429's
-            // Retry-After). Keep its last reading on screen rather than blanking
-            // the bars the moment it falls due, and call it stale only once it is
-            // older than a regular poll would ever leave it: a reading falls due
-            // early ahead of a window reset, and is not stale for that. After a
-            // restart nothing is held yet, and the stored peer reading stands in.
+            // A machine with no credentials has only the reading it already
+            // holds, its own from before a logout or a peer's. After a restart
+            // nothing is held yet, and the stored sample stands in.
             let shown = held_or_replayed(previous, cache.as_deref(), UsageStatus::Ok);
             let restored = matches!(shown, Shown::Replayed(_));
-            if let Some(held) = shown.reading().filter(|h| h.source.is_some()) {
+            if let Some(held) = shown.reading() {
                 let interval = poll_interval_seconds(app);
+                // Its own reading stays on screen as `Unavailable`, the one
+                // status that tells the user to sign in; `NetworkError` would
+                // blame the endpoint for as long as the login stays missing.
+                // Nothing on this machine refreshes it before a sign-in, so it
+                // is checked for one each interval.
+                if held.source.is_none() {
+                    if held.status != UsageStatus::Unavailable {
+                        state.replace(UsageLimits { status: UsageStatus::Unavailable, ..held });
+                        emit_usage_limits_updated(app);
+                    }
+                    return Some(interval.max(MIN_POLL_SECS));
+                }
+                // A peer can go quiet for an hour (a 429's Retry-After), so its
+                // reading is called stale only once it is older than a regular
+                // poll would ever leave it: a reading falls due early ahead of a
+                // window reset, and is not stale for that.
                 let age_ms = now - held.updated;
                 let status = if peer_reading_is_stale(age_ms, interval) { UsageStatus::NetworkError } else { held.status };
                 if restored || status != held.status {
@@ -1457,6 +1477,16 @@ mod tests {
         let reset = NOW + 5 * 60_000;
         let due = peer_reading_due_at(600, 30, &reading(NOW, Some(reset), Some("AIR")));
         assert_eq!(due, reset + 30_000 + PEER_READING_MARGIN_MS);
+    }
+
+    #[test]
+    fn the_owner_polling_a_tick_late_still_beats_the_peer() {
+        // The owner's poll deferred one tick for an expired token, plus the
+        // refresh, the fetch and the push, must land before a peer takes over.
+        let owner_late_poll = NOW + 600_000 + MIN_POLL_SECS as i64 * 1000;
+        let push_allowance = 30_000;
+        let due = peer_reading_due_at(600, 30, &reading(NOW, None, Some("AIR")));
+        assert!(due > owner_late_poll + push_allowance);
     }
 
     #[test]

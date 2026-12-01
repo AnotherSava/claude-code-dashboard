@@ -77,7 +77,11 @@
   ): string {
     const resets = b && b.resets_at !== null ? `Resets ${formatResetTime(b.resets_at)}` : null
     const lines: string[] = [label]
-    if (s === 'unavailable') lines.push('Sign in via Claude Code to enable')
+    if (s === 'unavailable') {
+      // A bucket here is this machine's last reading from before a logout.
+      if (b) lines.push(`Reading from ${formatAgo(n - u)}`)
+      lines.push('Sign in via Claude Code to enable')
+    }
     else if (s === 'auth_expired') lines.push('Token expired — run Claude Code to refresh')
     else if (s === 'network_error') {
       if (resets) lines.push(resets)
