@@ -225,7 +225,11 @@ or `id`), and a `reason`:
   up to 15s later for a server still shutting down.
   `outcome` is `stopped`, `stop_failed` (with `failed`, the refused kills whose
   process was still running afterwards or could not be checked), `none_left`
-  (nothing was still running) or `unreadable` (the process table could not be read). It
+  (nothing was still running), `unreadable` (the process table could not be read)
+  or `kept`, which has two forms: with `ports`, the dev servers the project's
+  `.claude/dashboard.json` keeps running (`dev_servers.action` = `keep`),
+  logged before any stop line, which is absent when nothing else was left; with
+  `pid`/`image`/`rule`, a leftover process a `keep` rule leaves running. It
   comes from the same departure as a `session_clear` or `reap_exited`, written
   from a thread of its own, so it can land on either side of that line; with
   `reap_exited_sessions` off the row stays and it follows the `member_leave`.

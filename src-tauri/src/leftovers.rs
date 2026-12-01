@@ -21,8 +21,9 @@
 //! A `/clear` touches none of it. An announced dev server's processes are
 //! never related ([`served_pids`]): [`crate::session_leftovers`] stops those by
 //! port, unless the project's `dev_servers.action` is `keep`
-//! ([`keeps_dev_servers`]). Nor is this dashboard's own hook, which on an exit outlives the agent
-//! while its `SessionEnd` runs, nor a console host. Everything is gated on `config.stop_session_processes`.
+//! ([`keeps_dev_servers`]). Nor is this dashboard's own hook, which on an exit
+//! outlives the agent while its `SessionEnd` runs, nor a console host.
+//! Everything is gated on `config.stop_session_processes`.
 //!
 //! Every verdict is logged under `decision = "session_leftovers"` with an
 //! `outcome` of `stopped`, `stop_failed`, `kept`, `pending` or `unreadable`,

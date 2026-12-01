@@ -43,7 +43,7 @@ A clean row stays on screen for a while (half an hour by default) in case you pi
 
 When you build the app from source, a session that stays clean for an hour also closes on its own: the agent exits and its terminal tab closes with it. Nothing is lost — the conversation stays on disk, and `claude --continue` in that folder picks it back up. Closing works in agterm on the Mac and in agwinterm on Windows, including a Windows session no terminal on Windows is showing, one you only have open on the Mac or one you detached by closing its tab, and is off in the downloadable app until you set a delay — see [Settings](settings#behavior).
 
-When a session ends, however it ends, the dev servers it started and anything else it left running are stopped, unless you turn that off — see [Settings](settings#behavior). For a program that keeps running on its own, like an emulator's adb server, each project keeps rules saying whether to close or keep it, and a session asks you the first time it meets one with no rule.
+When a session ends, however it ends, the dev servers it started and anything else it left running are stopped, unless you turn that off or the project keeps its dev servers running — see [Settings](settings#behavior). For a program that keeps running on its own, like an emulator's adb server, each project keeps rules saying whether to close or keep it, and a session asks you the first time it meets one with no rule.
 
 ## Compact view
 
