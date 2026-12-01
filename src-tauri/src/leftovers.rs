@@ -20,7 +20,8 @@
 //! `POST /api/session/command`) waits until every related process has a rule.
 //! A `/clear` touches none of it. An announced dev server's processes are
 //! never related ([`served_pids`]): [`crate::session_leftovers`] stops those by
-//! port. Nor is this dashboard's own hook, which on an exit outlives the agent
+//! port, unless the project's `dev_servers.action` is `keep`
+//! ([`keeps_dev_servers`]). Nor is this dashboard's own hook, which on an exit outlives the agent
 //! while its `SessionEnd` runs, nor a console host. Everything is gated on `config.stop_session_processes`.
 //!
 //! Every verdict is logged under `decision = "session_leftovers"` with an
@@ -55,6 +56,22 @@ const HISTORY_KEEP_MS: i64 = 14 * 24 * 60 * 60 * 1000;
 struct DashboardFile {
     #[serde(default)]
     leftovers: LeftoverSection,
+    #[serde(default)]
+    dev_servers: DevServerSection,
+}
+
+/// What becomes of the project's announced dev servers when the session that
+/// deployed them ends: `close` by default, `keep` for a project whose deploy
+/// leaves something meant to stay up, such as an always-on bot.
+#[derive(Deserialize)]
+struct DevServerSection {
+    action: Action,
+}
+
+impl Default for DevServerSection {
+    fn default() -> Self {
+        DevServerSection { action: Action::Close }
+    }
 }
 
 #[derive(Deserialize, Default)]
@@ -184,10 +201,28 @@ pub fn rules_file(dir: &Path) -> PathBuf {
 /// reported, and read as no rules, so everything in it is asked about rather
 /// than stopped.
 fn load_rules(path: &Path) -> Result<Vec<Rule>, String> {
+    load_file(path).map(|f| f.leftovers.rules)
+}
+
+fn load_file(path: &Path) -> Result<DashboardFile, String> {
     match std::fs::read_to_string(path) {
-        Ok(text) => serde_json::from_str::<DashboardFile>(&text).map(|f| f.leftovers.rules).map_err(|e| format!("{}: {e}", path.display())),
-        Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(Vec::new()),
+        Ok(text) => serde_json::from_str::<DashboardFile>(&text).map_err(|e| format!("{}: {e}", path.display())),
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(DashboardFile::default()),
         Err(e) => Err(format!("{}: {e}", path.display())),
+    }
+}
+
+/// Whether the project in `dir` keeps its dev servers running past the end of
+/// the session that deployed them. A file that cannot be read is reported and
+/// read as `close`, the default.
+pub fn keeps_dev_servers(dir: &Path) -> bool {
+    let path = rules_file(dir);
+    match load_file(&path) {
+        Ok(f) => f.dev_servers.action == Action::Keep,
+        Err(e) => {
+            tracing::warn!(error = %e, "the project's dashboard file could not be read; its dev servers are stopped with the session");
+            false
+        }
     }
 }
 
@@ -784,6 +819,15 @@ mod tests {
     fn rules_parse_with_other_sections_beside_them() {
         let f: DashboardFile = serde_json::from_str(r#"{"other": 1, "leftovers": {"rules": [{"image": "a", "action": "close"}]}}"#).unwrap();
         assert_eq!(f.leftovers.rules, vec![rule("a", None, Action::Close, None)]);
+    }
+
+    #[test]
+    fn dev_servers_are_closed_unless_the_project_keeps_them() {
+        let none: DashboardFile = serde_json::from_str(r#"{"leftovers": {"rules": []}}"#).unwrap();
+        assert_eq!(none.dev_servers.action, Action::Close);
+        let keep: DashboardFile = serde_json::from_str(r#"{"dev_servers": {"action": "keep"}}"#).unwrap();
+        assert_eq!(keep.dev_servers.action, Action::Keep);
+        assert!(serde_json::from_str::<DashboardFile>(r#"{"dev_servers": {}}"#).is_err(), "a section naming no action is an error, not a silent close");
     }
 
     #[test]

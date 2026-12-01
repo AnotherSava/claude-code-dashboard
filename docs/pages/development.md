@@ -122,7 +122,7 @@ Under the repo root `claude-code-dashboard/`:
     - `liveness_reaper.rs` — drops row members whose Claude process exited without a `SessionEnd`, and removes a row once its last member is gone; its process table also records each agent's descendants for `session_leftovers.rs`
     - `leftovers.rs` — the processes a session started that outlive it without staying its descendant, tied to the session by their inherited `CLAUDE_PID` and decided by the project's rules in `.claude/dashboard.json`: closed, kept, or put to the next session to ask about
     - `proc_env.rs` — reading another process's creation time, command line and session variables (PEB on Windows, `KERN_PROCARGS2` on macOS), keeping only the variables that tie it to a session
-    - `session_leftovers.rs` — stops what a session left running once its row's last member is gone: the dev servers announced for the row with their tailnet fronts, and each agent's descendants as the reaper's last process table showed them
+    - `session_leftovers.rs` — stops what a session left running once its row's last member is gone: the dev servers announced for the row with their tailnet fronts, unless the project's `.claude/dashboard.json` keeps them, and each agent's descendants as the reaper's last process table showed them
     - `waiting_settle.rs` — settles a `waiting` row to `done` once its killed background task can no longer report
     - `idle_close.rs` — closes a session, and the terminal tab it runs in where one on this machine shows it, once it has sat clean past `idle_close_ms`
     - `subagent_gate.rs` — the subagent permission-prompt overlay, and finding the gated call's result that releases it

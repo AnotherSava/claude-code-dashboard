@@ -217,11 +217,12 @@ impl DevServers {
         held.servers.iter().filter_map(|s| Some(SharedServer { row: s.row.clone()?, port: s.port, url: s.url.clone(), announced_at: s.announced_at })).collect()
     }
 
-    /// The port of each server this machine recorded for `row`, for
-    /// [`crate::session_leftovers`] to stop once that row's last session ends.
-    pub fn ports_of_row(&self, row: &str) -> Vec<u16> {
+    /// The port and directory of each server this machine recorded for `row`,
+    /// for [`crate::session_leftovers`] to stop once that row's last session
+    /// ends, unless the directory's project keeps them.
+    pub fn servers_of_row(&self, row: &str) -> Vec<(u16, String)> {
         let held = self.held.lock().unwrap();
-        held.servers.iter().filter(|s| s.row.as_deref() == Some(row)).map(|s| s.port).collect()
+        held.servers.iter().filter(|s| s.row.as_deref() == Some(row)).map(|s| (s.port, s.dir.clone())).collect()
     }
 
     /// The port of every server this machine recorded, so
@@ -282,6 +283,20 @@ impl DevServers {
             self.save(&held.servers);
         }
         changed
+    }
+
+    /// Clear the session of each `(session, port)` pair, persisting only when
+    /// one was held. Keyed like [`Self::forget`].
+    fn detach(&self, pairs: &[(Option<String>, u16)]) {
+        let mut held = self.held.lock().unwrap();
+        let mut changed = false;
+        for s in held.servers.iter_mut().filter(|s| pairs.iter().any(|(session, port)| *session == s.session && *port == s.port)) {
+            s.session = None;
+            changed = true;
+        }
+        if changed {
+            self.save(&held.servers);
+        }
     }
 
     /// Sleep until [`Self::wake_locked`] asks for a pass or `timeout`,
@@ -397,6 +412,7 @@ fn pass(store: &DevServers, adapter: Option<&dyn TerminalAdapter>, rows: impl Fn
         tracing::info!(decision = "dev_server", outcome = "stopped", port = s.port, dir = %s.dir, session = ?s.session, ?unpublished, ?front_error, "dev server stopped answering");
     }
     let mut gone: Vec<(Option<String>, u16)> = stopped.iter().map(|s| (s.session.clone(), s.port)).collect();
+    let mut detached: Vec<(Option<String>, u16)> = Vec::new();
     if let Some(adapter) = adapter {
         let mut wanted = lines(&alive);
         let (remote, local_daemons, remote_daemons) = {
@@ -457,8 +473,17 @@ fn pass(store: &DevServers, adapter: Option<&dyn TerminalAdapter>, rows: impl Fn
                 Ok(ServersShown::NoSuchSession) => {
                     tracing::info!(decision = "dev_server", outcome = "session_gone", session = %session, ?ports, "the session a dev server was shown on has closed; no longer shown");
                     // Only this machine's own records: a peer's server outlives
-                    // the tab here that rendered it.
-                    gone.extend(alive.iter().filter(|s| s.session.as_deref() == Some(session.as_str())).map(|s| (s.session.clone(), s.port)));
+                    // the tab here that rendered it. A server its project keeps
+                    // past the session stays recorded, with no session to show
+                    // it on, so its processes stay out of the leftover rules and
+                    // its front is removed once it stops.
+                    for s in alive.iter().filter(|s| s.session.as_deref() == Some(session.as_str())) {
+                        if crate::leftovers::keeps_dev_servers(std::path::Path::new(&s.dir)) {
+                            detached.push((s.session.clone(), s.port));
+                        } else {
+                            gone.push((s.session.clone(), s.port));
+                        }
+                    }
                     shown.remove(session);
                     failing.remove(session);
                 }
@@ -471,6 +496,11 @@ fn pass(store: &DevServers, adapter: Option<&dyn TerminalAdapter>, rows: impl Fn
                 }
             }
         }
+    }
+    // A detached server is still shared with peers as before, so only a
+    // forgotten one is news to them.
+    if !detached.is_empty() {
+        store.detach(&detached);
     }
     !gone.is_empty() && store.forget(&gone)
 }

@@ -4,7 +4,9 @@
 //! leaves two kinds of process behind. A dev server the deploy skill started is
 //! detached at birth (`nohup` in a double-forked subshell on macOS,
 //! `Start-Process` on Windows), so nothing ties it to the session, and
-//! [`crate::dev_servers`] knows it only by the port it announced. Anything else
+//! [`crate::dev_servers`] knows it only by the port it announced, and it is
+//! stopped unless its project keeps dev servers
+//! ([`crate::leftovers::keeps_dev_servers`]). Anything else
 //! the agent started that does not die with it is its descendant only while
 //! the agent runs, and orphaned once it exits, so [`Tracked`] keeps each live
 //! agent's descendants as the liveness reaper's last process table showed them.
@@ -66,15 +68,26 @@ pub fn on_session_end(app: &AppHandle, row: &str) {
         return;
     }
     let procs = app.try_state::<Tracked>().map(|t| t.take(row)).unwrap_or_default();
-    let ports = app.try_state::<crate::dev_servers::DevServers>().map(|d| d.ports_of_row(row)).unwrap_or_default();
-    let leftovers = Leftovers { row: row.to_string(), procs, ports };
+    let servers = app.try_state::<crate::dev_servers::DevServers>().map(|d| d.servers_of_row(row)).unwrap_or_default();
     let app = app.clone();
+    let row = row.to_string();
     std::thread::spawn(move || {
-        let stopped_servers = !leftovers.ports.is_empty();
-        let row = leftovers.row.clone();
+        let (kept, ports): (Vec<_>, Vec<_>) = servers.into_iter().partition(|(_, dir)| crate::leftovers::keeps_dev_servers(std::path::Path::new(dir)));
+        let ports: Vec<u16> = ports.into_iter().map(|(port, _)| port).collect();
+        let kept: Vec<u16> = kept.into_iter().map(|(port, _)| port).collect();
+        if !kept.is_empty() {
+            tracing::info!(chat_id = %row, decision = "session_leftovers", outcome = "kept", ports = ?kept, "the project keeps its dev servers running past the session");
+        }
+        let all: Vec<u16> = ports.iter().chain(&kept).copied().collect();
+        let stopped_servers = !ports.is_empty();
         // Read before the kills below: once a dev server's listener is gone,
         // nothing finds the rest of its tree, which the rules would then judge.
-        let served = if stopped_servers { crate::liveness::process_table().map(|t| crate::leftovers::served_pids(&t, &leftovers.ports)).unwrap_or_default() } else { HashSet::new() };
+        let (served, kept_pids) = if all.is_empty() {
+            (HashSet::new(), HashSet::new())
+        } else {
+            crate::liveness::process_table().map(|t| (crate::leftovers::served_pids(&t, &all), crate::leftovers::served_pids(&t, &kept))).unwrap_or_default()
+        };
+        let leftovers = Leftovers { row: row.clone(), procs, ports, kept: kept_pids };
         leftovers.stop();
         // What outlived the session without staying its descendant, decided by
         // the project's rules (`crate::leftovers`).
@@ -100,6 +113,9 @@ struct Leftovers {
     procs: Vec<Proc>,
     /// The ports of the dev servers this machine recorded for the row.
     ports: Vec<u16>,
+    /// The processes of the row's servers its project keeps, spared even
+    /// where [`Tracked`] recorded one as the agent's descendant.
+    kept: HashSet<u32>,
 }
 
 impl Leftovers {
@@ -115,7 +131,8 @@ impl Leftovers {
             tracing::warn!(chat_id = %self.row, decision = "session_leftovers", outcome = "unreadable", "the process table could not be read, so nothing the session left was stopped");
             return;
         };
-        let spared = own_lineage(&table, std::process::id());
+        let mut spared = own_lineage(&table, std::process::id());
+        spared.extend(&self.kept);
         let mut listeners: Vec<u32> = self.ports.iter().flat_map(|port| listening_pids(*port)).filter(|pid| !spared.contains(pid)).collect();
         listeners.sort_unstable();
         listeners.dedup();
