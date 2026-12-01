@@ -224,14 +224,15 @@ const SERVERS_INDENT: &str = "\u{2007}\u{2007}\u{2007}";
 /// a second hair space or a thin space overshoots by 1 px.
 const BADGED_SERVERS_INDENT: &str = "\u{2007}\u{2007}\u{2007}\u{2007}\u{2007}\u{200A}";
 
-/// What stands between two entries of [`servers_line`]: a muted colour, so
-/// the names stay what the eye lands on. agterm's info markup takes only its
-/// named palette (`TintColor`), no hex.
-const SERVERS_SEPARATOR: &str = " ^[·](color: \"indigo\") ";
+/// What stands between two entries of [`servers_line`], the line's only mark
+/// besides the dev server's `▶`: a coloured bullet, so the entries read apart
+/// at a glance. agterm's info markup takes only its named palette
+/// (`TintColor`), no hex.
+const SERVERS_SEPARATOR: &str = " ^[•](color: \"teal\") ";
 
 /// The info line naming a session's running dev servers, a green `▶` then
-/// `dev server`, and the other processes it started that outlive it, a `⚙`
-/// then each label once, either part left out where it has nothing. Neither
+/// `dev server`, and the other processes it started that outlive it, each
+/// label once, either part left out where it has nothing. Neither
 /// ports nor pids are shown; `GET /api/dev-server` gives the chord its port.
 /// Inline markdown, so it is sent with `--markdown`; a label is limited by
 /// `leftovers::verdict` to characters markdown leaves alone.
@@ -247,9 +248,7 @@ pub(crate) fn servers_line(ports: &[u16], daemons: &[String], badged: bool) -> S
             labels.push(d);
         }
     }
-    for (i, label) in labels.iter().enumerate() {
-        entries.push(if i == 0 { format!("⚙ {label}") } else { label.to_string() });
-    }
+    entries.extend(labels.iter().map(|label| label.to_string()));
     let indent = if badged { BADGED_SERVERS_INDENT } else { SERVERS_INDENT };
     format!("{indent}{}", entries.join(SERVERS_SEPARATOR))
 }
@@ -452,8 +451,8 @@ mod tests {
         assert_eq!(dash, argv.len() - 2, "only the text follows `--`");
         assert_eq!(argv[argv.len() - 1], servers_line(&[5173], &[], false));
         assert_eq!(servers_line(&[3940], &[], true), format!("{BADGED_SERVERS_INDENT}^[▶](color: \"green\") dev server"));
-        assert_eq!(servers_line(&[5173], &["adb".into()], false), format!("{SERVERS_INDENT}^[▶](color: \"green\") dev server{SERVERS_SEPARATOR}⚙ adb"));
-        assert_eq!(servers_line(&[], &["adb".into(), "node".into(), "node".into()], false), format!("{SERVERS_INDENT}⚙ adb{SERVERS_SEPARATOR}node"), "a name repeated is shown once");
+        assert_eq!(servers_line(&[5173], &["adb".into()], false), format!("{SERVERS_INDENT}^[▶](color: \"green\") dev server{SERVERS_SEPARATOR}adb"));
+        assert_eq!(servers_line(&[], &["adb".into(), "node".into(), "node".into()], false), format!("{SERVERS_INDENT}adb{SERVERS_SEPARATOR}node"), "a name repeated is shown once");
         assert!(argv[..dash].windows(2).any(|w| w == ["--hide-after", "45"]));
         assert!(argv[..dash].windows(2).any(|w| w == ["--target", "S"]));
     }

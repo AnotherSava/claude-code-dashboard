@@ -40,7 +40,7 @@ Reading the environment: on Windows, `NtQueryInformationProcess` and `ReadProces
 
 ## A pass every 15 seconds
 
-Beside the `dev_servers` worker, for each live row: it lists the related processes with their verdicts, and writes the processes it lists onto the session's info line through `show_servers`, after a `⚙`, by label, each name once, with no pid and nothing to open. A line takes new processes only while its row is DONE or CLEAN; at WORK, WAIT, BLOCK or ERROR it only drops the processes that exit, since a working session starts and ends many. The same entries ride the sync push, so a `⇄` tab on the other machine shows them.
+Beside the `dev_servers` worker, for each live row: it lists the related processes with their verdicts, and writes the processes it lists onto the session's info line through `show_servers`, by label, each name once, with no pid and nothing to open. A line takes new processes only while its row is DONE or CLEAN; at WORK, WAIT, BLOCK or ERROR it only drops the processes that exit, since a working session starts and ends many. The same entries ride the sync push, so a `⇄` tab on the other machine shows them.
 
 ## At each kind of end
 
