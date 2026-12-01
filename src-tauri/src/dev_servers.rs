@@ -305,8 +305,9 @@ fn announce(data: &mut Vec<DevServer>, server: DevServer) {
     data.push(server);
 }
 
-/// Each session's ports, sorted, for the line that names them. A server
-/// started from no session has no line here.
+/// Each session's ports, sorted, which decide whether its line names a dev
+/// server and in which number. A server started from no session has no line
+/// here.
 fn lines(servers: &[DevServer]) -> BTreeMap<String, Vec<u16>> {
     let mut out: BTreeMap<String, Vec<u16>> = BTreeMap::new();
     for s in servers {

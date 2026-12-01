@@ -224,23 +224,34 @@ const SERVERS_INDENT: &str = "\u{2007}\u{2007}\u{2007}";
 /// a second hair space or a thin space overshoots by 1 px.
 const BADGED_SERVERS_INDENT: &str = "\u{2007}\u{2007}\u{2007}\u{2007}\u{2007}\u{200A}";
 
+/// What stands between two entries of [`servers_line`]: a muted colour, so
+/// the names stay what the eye lands on. agterm's info markup takes only its
+/// named palette (`TintColor`), no hex.
+const SERVERS_SEPARATOR: &str = " ^[·](color: \"indigo\") ";
+
 /// The info line naming a session's running dev servers, a green `▶` then
-/// the ports, and the other processes it started that outlive it, a `⚙` then
-/// each label, either part left out where it has nothing. Inline markdown, so
-/// it is sent with `--markdown`; a port is digits only and a label is limited
-/// by `leftovers::Related::label` to characters markdown leaves alone.
+/// `dev server`, and the other processes it started that outlive it, a `⚙`
+/// then each label once, either part left out where it has nothing. Neither
+/// ports nor pids are shown; `GET /api/dev-server` gives the chord its port.
+/// Inline markdown, so it is sent with `--markdown`; a label is limited by
+/// `leftovers::verdict` to characters markdown leaves alone.
 pub(crate) fn servers_line(ports: &[u16], daemons: &[String], badged: bool) -> String {
-    let mut parts = Vec::new();
+    let mut entries = Vec::new();
     if !ports.is_empty() {
         let noun = if ports.len() == 1 { "dev server" } else { "dev servers" };
-        let list: Vec<String> = ports.iter().map(|p| format!(":{p}")).collect();
-        parts.push(format!("^[▶](color: \"green\") {noun} {}", list.join(" ")));
+        entries.push(format!("^[▶](color: \"green\") {noun}"));
     }
-    if !daemons.is_empty() {
-        parts.push(format!("⚙ {}", daemons.join(", ")));
+    let mut labels: Vec<&str> = Vec::new();
+    for d in daemons {
+        if !labels.contains(&d.as_str()) {
+            labels.push(d);
+        }
+    }
+    for (i, label) in labels.iter().enumerate() {
+        entries.push(if i == 0 { format!("⚙ {label}") } else { label.to_string() });
     }
     let indent = if badged { BADGED_SERVERS_INDENT } else { SERVERS_INDENT };
-    format!("{indent}{}", parts.join(" · "))
+    format!("{indent}{}", entries.join(SERVERS_SEPARATOR))
 }
 
 /// The argv that sets `session`'s info line to [`servers_line`], expiring by
@@ -429,9 +440,9 @@ mod tests {
     }
 
     #[test]
-    fn a_servers_line_names_every_port_with_its_noun() {
-        assert_eq!(servers_line(&[5173], &[], false), format!("{SERVERS_INDENT}^[▶](color: \"green\") dev server :5173"));
-        assert_eq!(servers_line(&[3000, 5173], &[], false), format!("{SERVERS_INDENT}^[▶](color: \"green\") dev servers :3000 :5173"));
+    fn a_servers_line_names_its_dev_servers_by_noun_alone() {
+        assert_eq!(servers_line(&[5173], &[], false), format!("{SERVERS_INDENT}^[▶](color: \"green\") dev server"));
+        assert_eq!(servers_line(&[3000, 5173], &[], false), format!("{SERVERS_INDENT}^[▶](color: \"green\") dev servers"));
     }
 
     #[test]
@@ -440,9 +451,9 @@ mod tests {
         let dash = argv.iter().position(|a| a == "--").unwrap();
         assert_eq!(dash, argv.len() - 2, "only the text follows `--`");
         assert_eq!(argv[argv.len() - 1], servers_line(&[5173], &[], false));
-        assert_eq!(servers_line(&[3940], &[], true), format!("{BADGED_SERVERS_INDENT}^[▶](color: \"green\") dev server :3940"));
-        assert_eq!(servers_line(&[5173], &["HD-Adb 84160".into()], false), format!("{SERVERS_INDENT}^[▶](color: \"green\") dev server :5173 · ⚙ HD-Adb 84160"));
-        assert_eq!(servers_line(&[], &["HD-Adb 84160".into(), "node 7".into()], false), format!("{SERVERS_INDENT}⚙ HD-Adb 84160, node 7"));
+        assert_eq!(servers_line(&[3940], &[], true), format!("{BADGED_SERVERS_INDENT}^[▶](color: \"green\") dev server"));
+        assert_eq!(servers_line(&[5173], &["adb".into()], false), format!("{SERVERS_INDENT}^[▶](color: \"green\") dev server{SERVERS_SEPARATOR}⚙ adb"));
+        assert_eq!(servers_line(&[], &["adb".into(), "node".into(), "node".into()], false), format!("{SERVERS_INDENT}⚙ adb{SERVERS_SEPARATOR}node"), "a name repeated is shown once");
         assert!(argv[..dash].windows(2).any(|w| w == ["--hide-after", "45"]));
         assert!(argv[..dash].windows(2).any(|w| w == ["--target", "S"]));
     }

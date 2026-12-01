@@ -15,7 +15,7 @@ A process is related to a row when one of these holds:
 - Its `CLAUDE_PID` is a pid that has been a member of the row. Each remembered member is stored as a pid plus that process's creation time, in a small per-row history persisted in app data. A process is attributed to the member with its pid whose creation time is the latest one before the process's own, which settles a pid reused across rows or across reboots.
 - It has no `CLAUDE_PID`, and its `CLAUDE_CODE_SESSION_ID` is an id the row has held.
 
-Excluded: this dashboard's own lineage, live Claude Code processes, processes created before the oldest remembered member of any row, processes still below a live Claude Code process, which `Tracked` stops at the session's end as before, and the processes of an announced dev server.
+Excluded: this dashboard's own lineage, live Claude Code processes, processes created before the oldest remembered member of any row, processes still below a live Claude Code process, which `Tracked` stops at the session's end as before, the processes of an announced dev server, this dashboard's own hook and what runs under it, since on an exit its `SessionEnd` outlives the agent, and a Windows console host, which exits with the process whose console it hosts.
 
 The environment read extracts only those two variables. The block also holds `CLAUDE_CODE_MESSAGING_TOKEN`, so it is never logged or kept, and a comment and a test at the read say so. A process whose environment cannot be read, being elevated or protected, is logged as "could not read" and treated as unrelated: never as unruled and never as close.
 
@@ -35,11 +35,12 @@ Reading the environment: on Windows, `NtQueryInformationProcess` and `ReadProces
 - `image` matches the executable's basename, case-insensitively on Windows. The optional `args` is a substring of the command line.
 - `action` is `close` or `keep`. The first matching rule decides, and a process no rule matches is unruled.
 - `show` says whether the session's info line lists the process. It defaults to listed for a `close` rule and to not listed for a `keep` rule, and an unruled process is always listed.
+- The optional `label` is what that line calls the process, for example `adb`. Without one the line uses the executable's name without its extension.
 - The file is re-read on every 15-second pass, so a rule written by a session takes effect at the next pass.
 
 ## A pass every 15 seconds
 
-Beside the `dev_servers` worker, for each live row: it lists the related processes with their verdicts, and writes the processes it lists onto the session's info line through `show_servers`, after a `⚙`, by image and pid, for example `HD-Adb 84160`, with nothing to open. The same entries ride the sync push, so a `⇄` tab on the other machine shows them.
+Beside the `dev_servers` worker, for each live row: it lists the related processes with their verdicts, and writes the processes it lists onto the session's info line through `show_servers`, after a `⚙`, by label, each name once, with no pid and nothing to open. A line takes new processes only while its row is DONE or CLEAN; at WORK, WAIT, BLOCK or ERROR it only drops the processes that exit, since a working session starts and ends many. The same entries ride the sync push, so a `⇄` tab on the other machine shows them.
 
 ## At each kind of end
 

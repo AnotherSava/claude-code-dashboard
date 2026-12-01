@@ -1198,8 +1198,9 @@ pub trait TerminalAdapter: Send {
     }
 
     /// Show on a session that `ports` are dev servers started from it and
-    /// `daemons` other processes it started that outlive it (each an image and
-    /// a pid, from `leftovers`, in characters that need no escaping), or clear
+    /// `daemons` other processes it started that outlive it (each the label
+    /// `leftovers::verdict` gives it, a rule's or else its image's, in
+    /// characters that need no escaping), or clear
     /// that where both are empty, the line going by itself after
     /// `expire_after` unless shown again so a stopped dashboard leaves nothing
     /// standing. `session` is the address the session's own environment gives a
