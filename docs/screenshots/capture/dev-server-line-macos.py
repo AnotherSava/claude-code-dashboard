@@ -20,12 +20,12 @@ cuts the right and bottom sides. Every name in it is vetted against
 
 THE CROP is measured, not hardcoded. Its width is agterm's `sidebarWidth` from the
 tree, in logical points, times the capture's scale. Its bottom is the info line
-itself, found as the one band of agterm's green that sits right of the status
-glyph column, then carried down past the row's card to the sidebar's own
+itself, found as the topmost band of agterm's green that sits right of the
+status glyph column, then carried down past the row's card to the sidebar's own
 background, so the frame ends on the gap before the next row rather than on the
-card's edge. A second band (another session's dev server) refuses the capture,
-since the pixels cannot say which is this session's and a lower one would pull
-unvetted rows into the frame.
+card's edge. The topmost band is this session's only when no row above it draws
+an info line or a tint, so either refuses the capture; a band below, such as a
+peer's dev server on a `â‡„` tab, stays out of the frame.
 
 agterm has to be the active application, as it is whenever this runs from
 inside it with the terminal in front: an inactive window draws its traffic
@@ -67,8 +67,8 @@ GLYPH_COLUMN_PT = 58        # left of this is the status glyph column, whose ðŸŸ
 TITLE_BAR_PT = 28           # above this is the title bar, whose green traffic light reaches past GLYPH_COLUMN_PT: measured on 0.40.0, it spans 9-23pt down and 55-68pt across
 
 
-def locate(session_id: str) -> tuple[dict, dict, list[str], list[str]]:
-    """The window holding the session, its tree, and the workspace headers and session labels drawn from the top of the sidebar through that session's row."""
+def locate(session_id: str) -> tuple[dict, dict, list[str], list[str], list[str]]:
+    """The window holding the session, its tree, the workspace headers and session labels drawn from the top of the sidebar through that session's row, and the labels of the rows above it that draw an info line or a tint, either of which can put green above the session's line."""
     for window in dash.agtermctl("window", "list").get("windows", []):
         if window.get("open") is False:
             continue
@@ -77,7 +77,8 @@ def locate(session_id: str) -> tuple[dict, dict, list[str], list[str]]:
         for i, (workspace, session) in enumerate(rows):
             if session.get("id") == session_id:
                 shown = headers[:next(k for k, h in enumerate(headers) if h is workspace) + 1]
-                return window, tree, [h.get("name", "") for h in shown], [dash.sidebar_label(s) for _, s in rows[:i + 1]]
+                colored = [dash.sidebar_label(s) for _, s in rows[:i] if s.get("info") or s.get("tint")]
+                return window, tree, [h.get("name", "") for h in shown], [dash.sidebar_label(s) for _, s in rows[:i + 1]], colored
     raise dash.CaptureError(f"No open agterm window draws session {session_id} in its sidebar: its workspace is collapsed, or hidden by agterm's workspace filter.")
 
 
@@ -120,18 +121,20 @@ def is_line_green(r: int, g: int, b: int, a: int) -> bool:
 
 
 def line_bottom(im: Image.Image, top: int, left: int, right: int) -> int:
-    """The bottom of the one band of green below the title bar and right of the glyph column, which is the session's info line.
+    """The bottom of the topmost band of green below the title bar and right of the glyph column, which is the session's info line.
 
-    Refuses more than one band: another session's line can sit anywhere in the
-    sidebar, and the pixels cannot say which band is this session's.
+    `capture` has already refused a row above the session that draws an info
+    line or a tint, so nothing green sits above the session's own line.
     """
-    rows = [y for y in range(top, im.height) if any(is_line_green(*im.getpixel((x, y))) for x in range(left, right))]
+    rows = []
+    for y in range(top, im.height):
+        if any(is_line_green(*im.getpixel((x, y))) for x in range(left, right)):
+            rows.append(y)
+        elif rows:
+            return rows[-1]
     if not rows:
         raise dash.CaptureError("No green dev-server marker was found in the sidebar. Nothing was written.")
-    bands = 1 + sum(1 for above, y in zip(rows, rows[1:]) if y - above > 1)
-    if bands > 1:
-        raise dash.CaptureError(f"The sidebar shows {bands} bands of agterm's green right of the glyph column, so another session's line (or other green text) is on screen and the crop cannot tell which is this session's. Stop the other dev servers and run again. Nothing was written.")
-    return max(rows)
+    return rows[-1]
 
 
 def card_bottom(im: Image.Image, below: int, x: int) -> int:
@@ -161,11 +164,13 @@ def main() -> int:
 
 
 def capture(args: argparse.Namespace) -> int:
-    window, tree, headers, labels = locate(args.session)
+    window, tree, headers, labels, colored = locate(args.session)
     dash.require_sidebar_drawn(tree, window["id"])
     private = dash.private_sidebar_names(headers, labels, args.publishable)
     if private:
         raise dash.CaptureError(f"{len(private)} name(s) above the line are not on --publishable: {', '.join(repr(p) for p in private)}. Every one is published verbatim.")
+    if colored:
+        raise dash.CaptureError(f"{len(colored)} row(s) above the session draw an info line or a tint, which can put green above its line: {', '.join(repr(c) for c in colored)}. Move the session above them, or clear them, and run again.")
     width_pt = float(tree["sidebarWidth"])
 
     server = serve(args.port)
