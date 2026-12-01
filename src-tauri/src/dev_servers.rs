@@ -411,7 +411,7 @@ fn pass(store: &DevServers, adapter: Option<&dyn TerminalAdapter>, rows: impl Fn
         let front_error = front.and_then(Result::err);
         tracing::info!(decision = "dev_server", outcome = "stopped", port = s.port, dir = %s.dir, session = ?s.session, ?unpublished, ?front_error, "dev server stopped answering");
     }
-    let mut gone: Vec<(Option<String>, u16)> = stopped.iter().map(|s| (s.session.clone(), s.port)).collect();
+    let gone: Vec<(Option<String>, u16)> = stopped.iter().map(|s| (s.session.clone(), s.port)).collect();
     let mut detached: Vec<(Option<String>, u16)> = Vec::new();
     if let Some(adapter) = adapter {
         let mut wanted = lines(&alive);
@@ -473,17 +473,12 @@ fn pass(store: &DevServers, adapter: Option<&dyn TerminalAdapter>, rows: impl Fn
                 Ok(ServersShown::NoSuchSession) => {
                     tracing::info!(decision = "dev_server", outcome = "session_gone", session = %session, ?ports, "the session a dev server was shown on has closed; no longer shown");
                     // Only this machine's own records: a peer's server outlives
-                    // the tab here that rendered it. A server its project keeps
-                    // past the session stays recorded, with no session to show
-                    // it on, so its processes stay out of the leftover rules and
-                    // its front is removed once it stops.
-                    for s in alive.iter().filter(|s| s.session.as_deref() == Some(session.as_str())) {
-                        if crate::leftovers::keeps_dev_servers(std::path::Path::new(&s.dir)) {
-                            detached.push((s.session.clone(), s.port));
-                        } else {
-                            gone.push((s.session.clone(), s.port));
-                        }
-                    }
+                    // the tab here that rendered it. A server still answering
+                    // stays recorded with no session to show it on, whether or
+                    // not its project keeps it: this pass can run before the
+                    // row's end, which finds a server to stop by its record, and
+                    // the front is removed only for a record seen to stop.
+                    detached.extend(alive.iter().filter(|s| s.session.as_deref() == Some(session.as_str())).map(|s| (s.session.clone(), s.port)));
                     shown.remove(session);
                     failing.remove(session);
                 }
@@ -662,14 +657,17 @@ mod tests {
     }
 
     #[test]
-    fn a_server_whose_session_closed_is_forgotten() {
+    fn a_server_whose_session_closed_is_kept_without_its_session() {
         let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
         let live = listener.local_addr().unwrap().port();
         let (store, path) = store_with(vec![server(live, "A", 1)]);
         let adapter = recorder(vec!["A".to_string()], Vec::new());
         let mut shown = BTreeSet::new();
         pass(&store, Some(&adapter), Vec::new, &mut shown, &mut HashMap::new());
-        assert!(store.snapshot().is_empty());
+        let held = store.snapshot();
+        assert_eq!(held.len(), 1);
+        assert_eq!(held[0].port, live);
+        assert_eq!(held[0].session, None);
         assert!(shown.is_empty());
         let _ = std::fs::remove_file(path);
     }
