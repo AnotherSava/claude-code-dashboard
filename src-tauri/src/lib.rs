@@ -20,6 +20,7 @@ mod leftovers;
 mod lid_awake;
 mod liveness;
 mod liveness_reaper;
+mod local_services;
 mod log_watcher;
 mod logging;
 mod membership;
@@ -31,6 +32,7 @@ mod project_rename;
 mod received_messages;
 mod prompt_history;
 mod prompt_origin;
+mod publish_server;
 mod remote_history;
 mod remote_tokens;
 mod remote_usage;
@@ -327,6 +329,8 @@ pub fn run() {
             terminals::labels::spawn(app.handle().clone());
             dev_servers::spawn(app.handle().clone());
             leftovers::spawn(app.handle().clone());
+            local_services::spawn(app.handle().clone());
+            publish_server::spawn(app.handle().clone());
 
             let handle = app.handle().clone();
             tauri::async_runtime::spawn(async move {
@@ -498,6 +502,7 @@ pub fn run() {
         app_data.join(session_control::FILE_NAME),
     ));
     app.manage(leftovers::Leftovers::new(&app_data));
+    app.manage(local_services::LocalServices::new(&app_data));
     app.manage(received_messages::ReceivedMessages::new(
         app_data.join(received_messages::FILE_NAME),
     ));

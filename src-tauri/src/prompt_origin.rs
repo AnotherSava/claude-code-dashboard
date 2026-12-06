@@ -103,6 +103,10 @@ pub enum Miss {
     /// The relay's `from_task` is itself an envelope. It names a session on the
     /// *sending* machine, which this machine's registry cannot answer for.
     RelayTaskIsMessage,
+    /// A registered local service sent it (`POST /api/session/notify`). A
+    /// service is no session with a task to hand on, so its message's first
+    /// line is the text there is.
+    FromService,
 }
 
 impl Miss {
@@ -117,6 +121,7 @@ impl Miss {
             Miss::SenderTaskUnresolved => "sender_task_unresolved",
             Miss::RelayCarriedNoTask => "relay_carried_no_task",
             Miss::RelayTaskIsMessage => "relay_task_is_message",
+            Miss::FromService => "from_service",
         }
     }
 }
@@ -172,6 +177,7 @@ pub fn resolve(msg: &AgentMessage, sender_row: &SenderRow, row_task: &RowTask) -
             Some(task) if header_task_names_a_message(&task) => return fallback(Miss::RelayTaskIsMessage, None),
             Some(task) => (task, Outcome::ResolvedRelay, None),
         },
+        AgentMessage::Service { .. } => return fallback(Miss::FromService, None),
         AgentMessage::Local { inbox, name, .. } => {
             let row = match sender_row(inbox.as_deref(), name.as_deref()) {
                 Ok(row) => row,
@@ -294,6 +300,7 @@ pub fn log(chat_id: &str, msg: &AgentMessage, res: &Resolution, adopted: bool) {
     let transport = match msg {
         AgentMessage::Local { .. } => "local",
         AgentMessage::Relayed { .. } => "relay",
+        AgentMessage::Service { .. } => "service",
     };
     let why = match res.outcome {
         Outcome::BodyFallback(miss) => Some(miss.slug()),

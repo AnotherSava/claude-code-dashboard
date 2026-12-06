@@ -478,7 +478,7 @@ fn classify_detailed(
             let origin = match (&harness, &agent_message) {
                 (Some(_), _) => TurnOrigin::Notification,
                 (None, Some(crate::peer_message::AgentMessage::Relayed { .. })) => TurnOrigin::Peer,
-                (None, Some(crate::peer_message::AgentMessage::Local { .. })) => TurnOrigin::Agent,
+                (None, Some(crate::peer_message::AgentMessage::Local { .. } | crate::peer_message::AgentMessage::Service { .. })) => TurnOrigin::Agent,
                 (None, None) => TurnOrigin::Person,
             };
             // A subagent's hand-back or a cross-session notice is no task from

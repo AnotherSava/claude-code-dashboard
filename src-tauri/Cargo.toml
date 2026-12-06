@@ -39,6 +39,7 @@ async-trait = "0.1"
 anyhow = "1"
 chrono = { version = "0.4", default-features = false, features = ["clock", "serde"] }
 open = "5"
+getrandom = "0.2"
 fontdue = "0.9"
 
 # The only place this project does not declare its own Win32 signatures. Every

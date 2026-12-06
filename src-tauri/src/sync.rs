@@ -83,7 +83,7 @@ use tokio::task::JoinSet;
 
 use crate::commands::{emit_sessions_updated_remote, emit_usage_limits_updated, now_ms};
 use crate::config::{ConfigState, SyncBindScope};
-use crate::peer_message::{build_content, deliver_to_inbox, from_id, MessageDedupe, Outcome, Receipt, Relayed};
+use crate::peer_message::{build_content, from_id, Delivery, InboxFrame, MessageDedupe, Outcome, Receipt, Relayed};
 use crate::remote_history::RemoteHistoryStore;
 use crate::session_registry::InboxLookup;
 use crate::remote_usage::RemoteUsageStore;
@@ -396,11 +396,15 @@ fn bearer_ok(headers: &HeaderMap, token: Option<&str>) -> bool {
     if expected.is_empty() {
         return false;
     }
-    headers
-        .get("authorization")
-        .and_then(|v| v.to_str().ok())
-        .and_then(|v| v.strip_prefix("Bearer "))
-        .is_some_and(|t| tokens_match(t.as_bytes(), expected.as_bytes()))
+    bearer_token(headers).is_some_and(|t| tokens_match(t.as_bytes(), expected.as_bytes()))
+}
+
+/// The credential an `Authorization: Bearer` header carries, or `None` where
+/// there is no such header. The one reading of a bearer credential, so every
+/// route that takes one accepts the same header (`bearer_ok`,
+/// `http_server::post_session_notify`).
+pub(crate) fn bearer_token(headers: &HeaderMap) -> Option<&str> {
+    headers.get(axum::http::header::AUTHORIZATION).and_then(|v| v.to_str().ok()).and_then(|v| v.strip_prefix("Bearer "))
 }
 
 /// Byte-string equality with no data-dependent early exit: every difference —
@@ -424,7 +428,7 @@ fn bearer_ok(headers: &HeaderMap, token: Option<&str>) -> bool {
 /// is microseconds against a per-word difference of about a nanosecond, so the
 /// `==` this replaces was not realistically exploitable from off-box. This
 /// removes the class; it does not close a live hole.
-fn tokens_match(presented: &[u8], expected: &[u8]) -> bool {
+pub(crate) fn tokens_match(presented: &[u8], expected: &[u8]) -> bool {
     let mut diff = (presented.len() ^ expected.len()) as u64;
     for (i, &p) in presented.iter().enumerate() {
         diff |= u64::from(p ^ expected.get(i).copied().unwrap_or(0));
@@ -1245,14 +1249,6 @@ async fn post_message(
         }
     };
 
-    // Claimed before the write so two hops racing one retry cannot both write;
-    // released below if the write then fails, because the claim means "we
-    // already wrote this id" and a failed write did not.
-    if !dedupe.claim(&env.origin_device, &env.message_id, now) {
-        tracing::info!(chat_id = %env.target_project, decision = "peer_write", peer_ip = %peer.ip(), origin_device = %env.origin_device, message_id = %env.message_id, outcome = "duplicate", "relayed message already written under this id");
-        return (StatusCode::OK, Json(receipt(Outcome::Duplicate)));
-    }
-
     // The reply port is *this* machine's dashboard: a reply is POSTed by the
     // receiving agent to its own loopback, which is here.
     let content = build_content(&Relayed {
@@ -1270,18 +1266,12 @@ async fn post_message(
         sender: env.sender.as_ref(),
     });
     let from = from_id(&env.origin_device, &env.from_agent);
-    // Connecting, reading the key file and writing all block. Off the async
-    // workers rather than accepted inline (as `get_agents`' registry read is):
-    // that one is bounded by a 5 s cache, while a message write opens a socket
-    // whose peer may be a busy pipe, and its own write timeout is 5 s.
-    let message_id = env.message_id.clone();
-    let written = tokio::task::spawn_blocking(move || deliver_to_inbox(&socket_path, pid, &message_id, &from, &content)).await;
-    let written = match written {
-        Ok(result) => result,
-        Err(e) => Err(crate::peer_message::InboxError::WriteFailed(format!("the write task did not finish: {e}"))),
-    };
-    match written {
-        Ok(report) => {
+    match dedupe.deliver_once(&env.origin_device, &env.message_id, now, InboxFrame { socket_path, pid, from, content }).await {
+        Delivery::Duplicate => {
+            tracing::info!(chat_id = %env.target_project, decision = "peer_write", peer_ip = %peer.ip(), origin_device = %env.origin_device, message_id = %env.message_id, outcome = "duplicate", "relayed message already written under this id");
+            (StatusCode::OK, Json(receipt(Outcome::Duplicate)))
+        }
+        Delivery::Written(report) => {
             tracing::info!(
                 chat_id = %env.target_project,
                 decision = "peer_write",
@@ -1306,9 +1296,7 @@ async fn post_message(
             r.hosted_session = hosted_session;
             (StatusCode::OK, Json(r))
         }
-        Err(e) => {
-            dedupe.release(&env.origin_device, &env.message_id);
-            let detail = crate::peer_message::redact(&e.detail());
+        Delivery::Failed(detail) => {
             tracing::warn!(chat_id = %env.target_project, decision = "peer_write", peer_ip = %peer.ip(), origin_device = %env.origin_device, message_id = %env.message_id, pid, outcome = "unreachable", detail = %detail, "frame not written");
             (StatusCode::OK, Json(receipt(Outcome::Unreachable).because("inbox_dead").detailed(detail)))
         }

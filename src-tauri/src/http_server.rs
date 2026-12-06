@@ -45,6 +45,7 @@ pub async fn run(app: AppHandle, port: u16) {
         .route("/api/session-clean", post(post_session_clean))
         .route("/api/project/rename", post(post_project_rename))
         .route("/api/session/open", post(post_session_open))
+        .route("/api/session/notify", post(post_session_notify))
         .route("/api/session/command", post(post_session_command))
         .route("/api/session/control", post(post_session_control).get(get_session_control))
         .route("/api/session/tabs", get(get_session_tabs))
@@ -233,6 +234,156 @@ async fn post_session_open(State(app): State<AppHandle>, headers: HeaderMap, Jso
         attach_started(&app, &project, name).await;
     }
     answer(status, outcome, &project, reason, detail)
+}
+
+#[derive(Deserialize)]
+struct SessionNotifyRequest {
+    text: String,
+    /// The caller's id for this message, so a retry is answered `duplicate`
+    /// rather than written twice. Minted here when absent.
+    #[serde(default)]
+    message_id: Option<String>,
+}
+
+/// Mints a message id for a service request that brought none.
+static SERVICE_MESSAGE_SEQ: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(1);
+
+/// Deliver a registered local service's message to the session of the project
+/// it was registered for, starting that session in the background when none
+/// runs (see [`crate::local_services`]). The caller names no target: the
+/// bearer token names the service, and the service names the directory.
+///
+/// The start is [`session_launcher::start_resolved_and_wait`], launched into
+/// the directory [`session_launcher::resolve_project_dir`] returned and the
+/// handler compared with the registered one, so a refusal added to
+/// [`session_launcher::start_and_wait`] or `check_startable` does not reach
+/// this route. `resolve_project_dir` refuses an untrusted directory and one
+/// whose id more than one directory derives; the start waits up to
+/// [`session_launcher::START_DEADLINE_MS`] for the session to register, and on
+/// Windows is followed by [`attach_started`] opening a background tab. A caller
+/// should allow about 30s.
+///
+/// Answers `outcome` of `written`, `started_and_written`, `duplicate`,
+/// `unreachable` (nothing was written: a session started and had not
+/// registered in time, or its inbox did not answer) or `refused`, with a
+/// `reason` slug and a `detail`. Loopback `Host` required: it starts a turn and
+/// can start a process. Logged `decision = "service_notify"`, never with the
+/// text.
+async fn post_session_notify(State(app): State<AppHandle>, headers: HeaderMap, Json(req): Json<SessionNotifyRequest>) -> Response {
+    use crate::session_registry::InboxLookup;
+    if let Some(detail) = csrf_refusal(&headers, true) {
+        return csrf_refused(detail).into_response();
+    }
+    let token = crate::sync::bearer_token(&headers).unwrap_or("");
+    let Some(services) = app.try_state::<crate::local_services::LocalServices>() else {
+        return (StatusCode::INTERNAL_SERVER_ERROR, Json(serde_json::json!({"outcome": "refused", "reason": "state_unavailable", "detail": "the dashboard is still starting"}))).into_response();
+    };
+    let Some(service) = services.authenticate(token) else {
+        tracing::warn!(decision = "service_notify", outcome = "refused", reason = "unknown_token", "a local service request carried no registered, unrevoked token");
+        let detail = "the bearer token is not one this dashboard minted for a registered service, or that service was revoked";
+        return (StatusCode::UNAUTHORIZED, Json(serde_json::json!({"outcome": "refused", "reason": "unknown_token", "detail": detail}))).into_response();
+    };
+    let label = service.label.clone();
+    let now = now_ms();
+    let message_id = req
+        .message_id
+        .filter(|m| !m.trim().is_empty())
+        .unwrap_or_else(|| format!("svc-{label}-{now}-{}", SERVICE_MESSAGE_SEQ.fetch_add(1, std::sync::atomic::Ordering::Relaxed)));
+    let answer = |status: StatusCode, outcome: &str, project: &str, reason: &str, detail: &str| {
+        (status, Json(serde_json::json!({"outcome": outcome, "service": label, "project": project, "message_id": message_id, "reason": reason, "detail": detail}))).into_response()
+    };
+    let refuse = |status: StatusCode, project: &str, reason: &str, detail: &str| {
+        tracing::info!(chat_id = %project, decision = "service_notify", service = %label, message_id = %message_id, outcome = "refused", reason, detail, "local service message refused");
+        answer(status, "refused", project, reason, detail)
+    };
+    if message_id.len() > 120 || !message_id.chars().all(|c| c.is_ascii_graphic()) {
+        return refuse(StatusCode::BAD_REQUEST, "", "malformed_message_id", "message_id must be at most 120 printable ASCII characters with no spaces");
+    }
+    if req.text.trim().is_empty() {
+        return refuse(StatusCode::BAD_REQUEST, "", "empty_text", "the session would ignore an empty message");
+    }
+    if req.text.len() > crate::peer_message::MAX_TEXT_BYTES {
+        return refuse(StatusCode::PAYLOAD_TOO_LARGE, "", "too_large", &format!("{} bytes, cap is {}", req.text.len(), crate::peer_message::MAX_TEXT_BYTES));
+    }
+    let (Some(cfg), Some(registry), Some(guard), Some(dedupe)) = (
+        app.try_state::<ConfigState>(),
+        app.try_state::<SessionRegistry>(),
+        app.try_state::<session_launcher::StartGuard>(),
+        app.try_state::<crate::peer_message::MessageDedupe>(),
+    ) else {
+        return refuse(StatusCode::INTERNAL_SERVER_ERROR, "", "state_unavailable", "the dashboard is still starting");
+    };
+    let root = cfg.snapshot().projects_root;
+    let project = adapters::claude::derive_chat_id(Some(&service.dir.to_string_lossy()), root.as_deref());
+
+    let mut inbox = registry.inbox_for(&project, root.as_deref(), now);
+    let mut started = false;
+    if matches!(inbox, InboxLookup::NotFound) {
+        // The id is many-to-one, so a session is started only where it names
+        // the registered directory itself; a namesake elsewhere is not this
+        // service's project.
+        let dir = match session_launcher::resolve_project_dir(&project, root.as_deref()) {
+            Err(r) => return refuse(StatusCode::CONFLICT, &project, r.slug(), r.detail()),
+            Ok(dir) if !crate::local_services::same_dir(&dir, &service.dir) => {
+                return refuse(StatusCode::CONFLICT, &project, "service_dir_mismatch", "the registered directory is not the one Claude Code's index resolves this project to");
+            }
+            Ok(dir) => dir,
+        };
+        match session_launcher::start_resolved_and_wait(&project, &dir, root.as_deref(), &registry, &guard, crate::terminals::for_platform(&app), now).await {
+            session_launcher::StartResult::Refused(r) => return refuse(StatusCode::CONFLICT, &project, r.slug(), r.detail()),
+            session_launcher::StartResult::Settled { inbox: settled, started: s, hosted_name } => {
+                inbox = settled;
+                started = s;
+                if s {
+                    let reached_inbox = !matches!(inbox, InboxLookup::NotFound);
+                    tracing::info!(chat_id = %project, decision = "service_start", service = %label, message_id = %message_id, reached_inbox, "started a session for a local service's message");
+                    if let Some(name) = hosted_name {
+                        attach_started(&app, &project, name).await;
+                    }
+                }
+            }
+        }
+    }
+    let unreachable = |reason: &str, detail: &str| {
+        tracing::info!(chat_id = %project, decision = "service_notify", service = %label, message_id = %message_id, outcome = "unreachable", reason, started, "local service message not written");
+        answer(StatusCode::OK, "unreachable", &project, reason, detail)
+    };
+    let (pid, socket_path) = match inbox {
+        InboxLookup::Found { pid, socket_path, cwd, .. } => {
+            if !crate::local_services::same_dir(std::path::Path::new(&cwd), &service.dir) {
+                return refuse(StatusCode::CONFLICT, &project, "service_dir_mismatch", "the session running under this project id is in another directory than the one the service is registered for");
+            }
+            (pid, socket_path)
+        }
+        InboxLookup::Ambiguous { sessions } => {
+            return refuse(StatusCode::CONFLICT, &project, "ambiguous_target", &format!("{sessions} live sessions share that directory; picking one would decide which reads this"));
+        }
+        InboxLookup::Unreadable => return refuse(StatusCode::SERVICE_UNAVAILABLE, &project, "registry_unreadable", "Claude Code's session list could not be read"),
+        InboxLookup::NoInbox => return unreachable("no_inbox", "the session is live but publishes no messaging socket"),
+        InboxLookup::NotFound => return unreachable("start_not_ready", "a session was started and had not registered within the start window, so nothing was written"),
+    };
+    let origin = format!("local-service:{label}");
+    let frame = crate::peer_message::InboxFrame {
+        socket_path,
+        pid,
+        from: crate::peer_message::from_id("local-service", &label),
+        content: crate::peer_message::build_service_content(&label, &req.text, &message_id),
+    };
+    match dedupe.deliver_once(&origin, &message_id, now, frame).await {
+        crate::peer_message::Delivery::Duplicate => {
+            tracing::info!(chat_id = %project, decision = "service_notify", service = %label, message_id = %message_id, outcome = "duplicate", "local service message already written under this id");
+            answer(StatusCode::OK, "duplicate", &project, "", "a message with this id was already written in the last few minutes")
+        }
+        crate::peer_message::Delivery::Written(report) => {
+            let outcome = if started { "started_and_written" } else { "written" };
+            tracing::info!(chat_id = %project, decision = "service_notify", service = %label, message_id = %message_id, pid, bytes = report.bytes, authenticated = report.authenticated, outcome, "local service message written to the session's inbox");
+            answer(StatusCode::OK, outcome, &project, "", "a listener accepted the frame; whether the session acts on it is not observable from here")
+        }
+        crate::peer_message::Delivery::Failed(detail) => {
+            tracing::warn!(chat_id = %project, decision = "service_notify", service = %label, message_id = %message_id, pid, outcome = "unreachable", reason = "inbox_dead", detail = %detail, "local service message not written");
+            answer(StatusCode::OK, "unreachable", &project, "inbox_dead", &detail)
+        }
+    }
 }
 
 /// Type an allowlisted built-in command (`/clear`, `/exit`) into a local

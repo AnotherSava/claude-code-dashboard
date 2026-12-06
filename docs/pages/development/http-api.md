@@ -469,6 +469,48 @@ On Windows the session starts detached in the remote-session holder's tmux serve
 
 Every answer also carries the `project` id the folder derives. Logged as `decision = "session_open"` with that id and the `outcome`; a Windows start that opened a tab is followed by a `decision = "peer_attach"` line under the same id, with an `outcome` of `attached`, `attach_failed` or `no_attacher`.
 
+## `POST /api/session/notify`
+
+Lets a program on this machine that is not a Claude Code session, such as a bot that wants the session behind its code to look at a failure, deliver a message to its project's session. When no session runs there, the dashboard starts one in the background first. `POST /api/message` cannot serve such a program: it names its sender from the calling process's Claude Code session and refuses a caller outside one.
+
+Each program is a **local service**, registered by the user in `local_services.json` in the dashboard's app data folder:
+
+```json
+{
+  "services": {
+    "isekai-bot": { "dir": "D:/projects/isekai-slow-life" }
+  }
+}
+```
+
+Within a few seconds the dashboard mints that service its own token in `local_services/<label>.token` beside the file. The service reads the token and sends it as `Authorization: Bearer <token>`. To revoke a service, set `"revoked": true` on its entry or remove the entry: the dashboard deletes the token file and refuses the token from the next request on. Deleting only the token file mints a new one. A label is 1 to 64 of `A-Z a-z 0-9 . _ -`, not starting with a dot; any other label gets no token.
+
+A service reaches only the session of the directory it is registered for, so the request names no target:
+
+```json
+{ "text": "Task 'harvest' failed twice: …", "message_id": "isekai-2026-12-04-1" }
+```
+
+The optional `message_id` makes a retry safe: the same id within ten minutes is answered `duplicate` and not written again. Without one the dashboard mints an id and returns it.
+
+A session already running in that directory gets the message in its inbox, the way a relayed message is written. With none running, the dashboard starts one as a [relayed message's start](#starting-a-session-that-is-not-running) does, in the background, and refuses where Claude Code has not been trusted in the directory or where the project id names another directory than the registered one. On Windows the start resumes the conversation in the remote-session holder and opens a background agwinterm tab on it. A start can take up to about 15 seconds, so give the request a timeout of 30.
+
+The session reads the text inside a fence, under a header saying it comes from the named local service, a program on this machine rather than a Claude Code session or a person, with no reply address. The header also says what the token proves: any process running as the same OS user can read the token file, so it tells a registered program from a web page or a stray request, never from the user's other software.
+
+| Status | `outcome` | Meaning |
+|---     |---        |---      |
+| `200`  | `written` | the session's inbox accepted the frame; whether the session acts on it is not observable |
+| `200`  | `started_and_written` | no session was running, one was started, and its inbox accepted the frame |
+| `200`  | `duplicate` | a message with this `message_id` was written in the last ten minutes |
+| `200`  | `unreachable` | nothing was written: `start_not_ready` (a started session had not registered in time), `no_inbox`, or `inbox_dead` |
+| `401`  | `refused` | `unknown_token`: no token, one this dashboard did not mint, or one whose service was revoked |
+| `400`, `413` | `refused` | `empty_text`, `malformed_message_id` (more than 120 characters, or not printable ASCII), or `too_large` (over 64 KB) |
+| `409`  | `refused` | `service_dir_mismatch`, `ambiguous_target` (two sessions in the directory), or a start refusal's slug such as `start_untrusted_directory` |
+| `500`  | `refused` | `state_unavailable`: the dashboard is still starting |
+| `503`  | `refused` | `registry_unreadable` |
+
+Every answer from an authenticated request carries `service`, `project`, `message_id`, `reason` and `detail`. A refusal before the token is matched (`unknown_token`, a dashboard still starting, or the `Origin` and `Host` gate) carries only `outcome`, `reason` and `detail`, so a client logs the `message_id` it sent rather than reading one back. Carries the loopback `Host` gate on top of the `Origin` check. Logged as `decision = "service_notify"` under the project id with the `service` and `outcome`, never the text, and a start as `decision = "service_start"`; token minting and removal are logged `decision = "local_service"`.
+
 ## `POST /api/session/command`
 
 Types a built-in Claude Code command into a session on this machine and presses Enter. It exists for a coordinating agent: one session can message another, but a built-in command is the user's to type, so the receiving agent cannot run `/clear` because it was asked to. The dashboard already types `/exit` safely to close a session that has sat clean past `idle_close_ms`, and this route uses that same typing.

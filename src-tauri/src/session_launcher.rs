@@ -254,13 +254,24 @@ fn candidates_in(config: &serde_json::Value, project: &str, projects_root: Optio
 /// Split from the launch ([`TerminalAdapter::launch`]) so the whole policy is
 /// testable without spawning anything, and so a refusal costs no process.
 pub fn check_startable(project: &str, projects_root: Option<&str>, launcher: Option<Box<dyn TerminalAdapter>>) -> Result<(PathBuf, Box<dyn TerminalAdapter>), StartRefusal> {
-    let dir = resolve_dir(claude_project_index().as_ref(), project, projects_root)?;
+    let dir = resolve_project_dir(project, projects_root)?;
     // Asked last, so every refusal naming something about *this project* is
     // reached first. A machine with no launcher must still answer
     // `unknown_project` for an id nothing here derives, or its own missing
     // capability would mask what the caller got wrong about the address.
-    let launcher = launcher.filter(|l| l.can_launch()).ok_or(StartRefusal::NoLauncher)?;
-    Ok((dir, launcher))
+    Ok((dir, usable_launcher(launcher)?))
+}
+
+/// The launcher, where there is one that can start a session.
+fn usable_launcher(launcher: Option<Box<dyn TerminalAdapter>>) -> Result<Box<dyn TerminalAdapter>, StartRefusal> {
+    launcher.filter(|l| l.can_launch()).ok_or(StartRefusal::NoLauncher)
+}
+
+/// [`resolve_dir`] over Claude Code's index as it stands now, for a caller that
+/// starts a session only where the id names one particular directory and then
+/// hands the directory it checked to [`start_resolved_and_wait`].
+pub fn resolve_project_dir(project: &str, projects_root: Option<&str>) -> Result<PathBuf, StartRefusal> {
+    resolve_dir(claude_project_index().as_ref(), project, projects_root)
 }
 
 /// The one directory `project` names on this machine, if it names exactly one
@@ -367,6 +378,26 @@ pub async fn start_and_wait(
     start_in(project, &dir, projects_root, registry, guard, launcher, false, now).await
 }
 
+/// [`start_and_wait`] for a caller that resolved `dir` through
+/// [`resolve_project_dir`] and checked it against the directory it expects, so
+/// the launch goes to the directory it compared rather than to a second read of
+/// Claude Code's index, which a session start elsewhere may have rewritten
+/// since. Trust and ambiguity were settled by that resolution.
+pub async fn start_resolved_and_wait(
+    project: &str,
+    dir: &Path,
+    projects_root: Option<&str>,
+    registry: &crate::session_registry::SessionRegistry,
+    guard: &StartGuard,
+    launcher: Option<Box<dyn TerminalAdapter>>,
+    now: i64,
+) -> StartResult {
+    match usable_launcher(launcher) {
+        Ok(launcher) => start_in(project, dir, projects_root, registry, guard, launcher, false, now).await,
+        Err(refusal) => StartResult::Refused(refusal),
+    }
+}
+
 /// Open a session for the project in `dir` because the user asked for one
 /// here, from the local picker (`integrations/pick-local-session.py`), and
 /// wait for it as [`start_and_wait`] does.
@@ -388,8 +419,9 @@ pub async fn open_and_wait(
     if !dir.is_absolute() || !dir.is_dir() {
         return (project, StartResult::Refused(StartRefusal::NoSuchDirectory));
     }
-    let Some(launcher) = launcher.filter(|l| l.can_launch()) else {
-        return (project, StartResult::Refused(StartRefusal::NoLauncher));
+    let launcher = match usable_launcher(launcher) {
+        Ok(launcher) => launcher,
+        Err(refusal) => return (project, StartResult::Refused(refusal)),
     };
     let result = start_in(&project, dir, projects_root, registry, guard, launcher, true, now).await;
     (project, result)

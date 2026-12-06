@@ -532,7 +532,8 @@ pub struct AgentSession {
     /// the user began the turn now in flight — a notification Claude Code
     /// submitted on its own account ([`TurnOrigin::Notification`]) or another
     /// agent's message, relayed ([`TurnOrigin::Peer`]) or sent with `SendMessage`
-    /// ([`TurnOrigin::Agent`]) — `None` whenever no such question is being carried.
+    /// or by a registered local service ([`TurnOrigin::Agent`]) — `None` whenever
+    /// no such question is being carried.
     ///
     /// Such a turn runs because the agent was woken, not because the user
     /// answered, so the question is still unanswered when the turn ends, however
@@ -1090,8 +1091,10 @@ pub enum TurnOrigin {
     /// A relayed peer message, recognised by the preamble this dashboard writes.
     Peer,
     /// A message another session on this machine sent with Claude Code's own
-    /// `SendMessage` (`peer_message::parse_agent_message`). Kept apart from
-    /// [`TurnOrigin::Peer`] because only a relay counts toward the CLEAN rule.
+    /// `SendMessage`, or a registered local service through
+    /// `POST /api/session/notify` (`peer_message::parse_agent_message`). Kept
+    /// apart from [`TurnOrigin::Peer`] because only a relay counts toward the
+    /// CLEAN rule.
     Agent,
     /// Claude Code waking the agent on its own account
     /// (`peer_message::parse_harness_prompt`): background work finished, a

@@ -101,7 +101,8 @@ Under the repo root `claude-code-dashboard/`:
     - `config_watcher.rs` — notify watcher for config.json hot-reload
     - `commands.rs` — Tauri commands + event emitters
     - `setup.rs` — embedded Python hook + settings.json snippet builder for onboarding
-    - `http_server.rs` — the loopback axum server: `/api/event`, `/api/agents`, `/api/message`, `/api/message/received`, `/api/window`, `/api/session-clean`, `/api/project/rename`, `/api/session/open`, `/api/session/command`, `/api/session/control`, `/api/session/tabs`, `/api/dev-server`
+    - `http_server.rs` — the loopback axum server: `/api/event`, `/api/agents`, `/api/message`, `/api/message/received`, `/api/window`, `/api/session-clean`, `/api/project/rename`, `/api/session/open`, `/api/session/notify`, `/api/session/command`, `/api/session/control`, `/api/session/tabs`, `/api/dev-server`
+    - `local_services.rs` — programs registered in `local_services.json` that may message their own project's session through `POST /api/session/notify`, each with its own revocable token
     - `sync.rs` — multi-device session sync: source- and token-gated listener, metadata push, receiver-driven pulls
     - `tailnet.rs` — asking Tailscale which machine a connection came from, instead of trusting its envelope, and removing the tailnet front of a dev server that has stopped
     - `subprocess.rs` — running a helper program to a deadline, with no console window on Windows
@@ -112,6 +113,7 @@ Under the repo root `claude-code-dashboard/`:
     - `session_command.rs` — which local session `POST /api/session/command` types an allowlisted built-in command (`/clear`, `/exit`) into, found by the same title join the idle close uses, and every refusal before the terminal is touched; the typing is the adapter's `type_command`
     - `session_control.rs` — the rows `POST /api/session/control` marks as run by another agent, kept in `controlled_sessions.json` and tied to that agent's process: a marked row shows 🐑 on its tab and HERD in the widget, and sends no per-state notifications
     - `dev_servers.rs` — announced dev servers, checked until they stop answering, when their tailnet front is removed, and shown on the agterm session they were started from, or on the other machine's `⇄` tab for their row through the sync push, in `dev_servers.json`
+    - `publish_server.rs` — keeps the claude repo's tailnet publish server running, by running that script's `ensure` at start and every minute where `publish_server_script` names it
     - `workspace_memory.rs` — the agterm window and workspace each project's agent was last seen in, so a started session opens there, in `agterm_workspaces.json`
     - `session_restore.rs` — giving a live session its row back after a restart
     - `alive_stamp.rs` — the previous run's last heartbeat, which tells `session_restore` a session started while the dashboard was down
@@ -183,7 +185,7 @@ Under the repo root `claude-code-dashboard/`:
 ### Where state lives at runtime
 
 - **In-memory** — `AppState` (local and remote sessions) and `ConfigState` (config) via `tauri::State`, alongside the other managed stores the frontend and the HTTP routes read.
-- **On disk** — `config.json`, `widget.jsonl`, `prompt_history.json`, `session_chat_ids.json`, `custom_names.json`, `agterm_workspaces.json`, `alive_stamp.json`, `project_renames.json`, `dev_servers.json`, `leftover_history.json`, `pending_leftovers.json`, `leftover_asks.json`, `usage_history.jsonl`, `usage_cache.json`, `token_history.jsonl`, `token_scan_cursor.json`, and the `remote_history/`, `remote_usage/` and `remote_tokens/` directories under `app_data_dir()`:
+- **On disk** — `config.json`, `widget.jsonl`, `prompt_history.json`, `session_chat_ids.json`, `custom_names.json`, `agterm_workspaces.json`, `alive_stamp.json`, `project_renames.json`, `dev_servers.json`, `leftover_history.json`, `pending_leftovers.json`, `leftover_asks.json`, `usage_history.jsonl`, `usage_cache.json`, `token_history.jsonl`, `token_scan_cursor.json`, `local_services.json`, and the `local_services/` (one token file per registered service), `remote_history/`, `remote_usage/` and `remote_tokens/` directories under `app_data_dir()`:
   - Windows: `%APPDATA%\com.anothersava.claude-code-dashboard\`
   - macOS: `~/Library/Application Support/com.anothersava.claude-code-dashboard/`
 
