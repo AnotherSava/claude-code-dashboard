@@ -256,6 +256,12 @@ pub struct Config {
     /// on this Mac, in the background. `None` opens no tab, and the session
     /// stays reachable through cmd+shift+r.
     pub remote_attach_script: Option<String>,
+    /// The path of the claude repo's `claude/skills/shared/tailnet_publish.py`,
+    /// whose `ensure` command `publish_server` runs at start and every minute
+    /// so the loopback server behind every tailnet link a session published
+    /// keeps answering after a reboot or a crash. `None` asks nothing, and the
+    /// server is started by the next publish instead.
+    pub publish_server_script: Option<String>,
     /// The sidebar-row tints this dashboard gives terminal sessions on this
     /// machine, written by `terminals::tints` (agterm and agwinterm). Each machine
     /// tints the tabs it shows from its own copy, a `⇄` tab rendering another
@@ -848,6 +854,7 @@ impl Default for Config {
             idle_close_ms: (!built_for_release()).then_some(IDLE_CLOSE_MS),
             remote_session_script: None,
             remote_attach_script: None,
+            publish_server_script: None,
             tab_tints: TabTints::default(),
             sync: SyncConfig::default(),
             tray_badge: TrayBadge::None,
