@@ -108,7 +108,7 @@ impl TelegramNotifier {
     ) -> Result<serde_json::Value, TelegramCallError> {
         let creds = self.creds().ok_or(TelegramCallError::Disabled)?;
         let url = format!("https://api.telegram.org/bot{}/{}", creds.bot_token, method);
-        let resp = self.client.post(&url).json(&body).send().await.inspect_err(|e| {
+        let resp = self.client.post(&url).json(&body).send().await.map_err(reqwest::Error::without_url).inspect_err(|e| {
             // A connect error means the request never reached Telegram — the
             // message is *definitely not delivered*, so the caller's retry is
             // duplicate-free. A read timeout is ambiguous: Telegram may have
@@ -211,9 +211,11 @@ impl std::error::Error for TelegramCallError {
     }
 }
 
+// The request URL carries the bot token, and reqwest prints it in the error's
+// `Display`, which every log line and `SendError` downstream repeats.
 impl From<reqwest::Error> for TelegramCallError {
     fn from(e: reqwest::Error) -> Self {
-        Self::Http(e)
+        Self::Http(e.without_url())
     }
 }
 
