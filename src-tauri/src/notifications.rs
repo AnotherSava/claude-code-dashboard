@@ -702,13 +702,13 @@ pub async fn reconcile(
     // opposite. Nothing about the row is restated; only this decision is taken.
     //
     // "Read" is stricter here than on the display, and deliberately. It also
-    // requires the final text to have arrived (`content_at` past
-    // `state_entered_at`): `Stop` settles a row `Done` before Claude Code flushes
-    // the reply, so a read landing in that gap is undone the moment the text does.
-    // The widget can afford that, correcting itself on the next emit — but a
-    // dismissal here has already deleted a message from the user's phone, and the
-    // re-raise would send a second one, so a read of nothing must not act.
-    let read = |s: &AgentSession| attention_tracking && s.attention() == Attention::Seen && s.content_at() > s.state_entered_at;
+    // requires the final reply to be on the row (`AgentSession::reply_arrived`):
+    // `Stop` can settle a row `Done` before Claude Code flushes the reply, so a
+    // read landing in that gap is undone the moment the text arrives. The widget
+    // can afford that, correcting itself on the next emit — but a dismissal here
+    // has already deleted a message from the user's phone, and the re-raise would
+    // send a second one, so a read of nothing must not act.
+    let read = |s: &AgentSession| attention_tracking && s.attention() == Attention::Seen && s.reply_arrived();
 
     let stale: Vec<String> = outstanding
         .iter()
@@ -1260,6 +1260,7 @@ mod tests {
             instruction_drift: false,
             canary: crate::state::Canary::Off,
             attended_at: None,
+            reply_complete: false,
             content_seen_at: None,
             origin_label: None,
             relay_exchange_from: None,
@@ -1711,6 +1712,21 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn reading_a_row_whose_reply_flushed_before_stop_revokes_its_ping() {
+        // The order Claude Code usually writes in: the reply is on the row before
+        // `Stop` settles it, so `content_at` never passes the state's start and
+        // only `reply_complete` says the reply is there.
+        let m = Mock::with_rules(&[("done", AFK_ONLY)]);
+        let mut out = HashMap::new();
+        out.insert("s1".to_string(), Outstanding { handle: "h1".into(), for_status: Status::Done });
+        let mut s = read_done("s1", -50, 30_000);
+        s.reply_complete = true;
+        reconcile(m.as_ref(), &[s], &mut out, &mut HashMap::new(), 31_000, Some(1_000), 0, false, 0, true).await;
+        assert!(out.is_empty(), "the read covers the reply, so the ping goes");
+        assert_eq!(m.events(), vec![Event::Dismiss { handle: "h1".into() }]);
+    }
+
+    #[tokio::test]
     async fn the_afk_window_already_declines_a_read_row_without_the_verdict() {
         // Why the paragraph above says "revocation" and not "suppression". AFK
         // needs `idle >= time_in_state`, and a read stamp trails real input at or
@@ -1745,7 +1761,7 @@ mod tests {
 
     #[tokio::test]
     async fn a_read_landing_before_the_reply_flushed_neither_suppresses_nor_revokes() {
-        // `Stop` settles the row `Done` before Claude Code writes the final reply,
+        // `Stop` settled the row `Done` before Claude Code wrote the final reply,
         // so a read in that gap saw nothing. The widget lets such a read stand and
         // corrects itself when the text arrives; here it must not, because the
         // correction would delete a delivered message and then send a second one.

@@ -2327,6 +2327,23 @@ fn apply_event_in(app: &AppHandle, req: &EventRequest, placed: Option<String>) -
                 }
                 SubagentEffect::AllEnded | SubagentEffect::Untouched => state.apply_set(input, now, &cfg.continuation_prompts, restored),
             };
+            // Whether the text the state this event set speaks for is all on the
+            // row: the notifier will not take a read of the row as covering its
+            // reply until it knows the reply is there. A `Stop`'s final text is
+            // usually in the dialog already; a `Stop` with none and a
+            // `SessionStart` leave nothing to arrive, except an auto-compact's
+            // (`source == "compact"`) inside a running turn, which settles the
+            // row `Done` while that turn's text is still to come and is not told
+            // apart here: the watcher's promotion back to `Working` usually
+            // follows within seconds.
+            match req.event.as_str() {
+                "Stop" => {
+                    let reply = adapters::claude::final_reply(&req.payload, adapters::claude::canary_template(cfg.instruction_canary_enabled));
+                    state.note_final_reply(&chat_id, reply.as_deref());
+                }
+                "SessionStart" => state.note_final_reply(&chat_id, None),
+                _ => {}
+            }
             // Logged once the prompt has landed, because only now is it known
             // whether it became the row's task: off a task boundary
             // `label_policy::select` keeps the previous task and its text, and
@@ -2536,6 +2553,7 @@ mod tests {
             instruction_drift: false,
             canary: crate::state::Canary::Off,
             attended_at: None,
+            reply_complete: false,
             content_seen_at: None,
             origin_label: None,
             relay_exchange_from: None,

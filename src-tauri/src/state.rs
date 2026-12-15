@@ -446,6 +446,38 @@ pub struct AgentSession {
     /// remote row's timestamps are the sender's clock.
     #[serde(skip)]
     pub attended_at: Option<i64>,
+    /// Whether the text the row's current state settled on is all on the row,
+    /// so nothing still to arrive could undo a read of it. Set by
+    /// `AppState::note_final_reply` when the dialog already holds the `Stop`
+    /// payload's `last_assistant_message` as the turn's reply, and when the
+    /// event settled with no text to come: a `Stop` whose turn ended without
+    /// final text, and a `SessionStart`, which begins no turn. An auto-compact's
+    /// `SessionStart` inside a running turn sets it too although that turn's
+    /// text is still to come; until the watcher promotes the row back to
+    /// `Working`, a read can dismiss the `Done` ping and the arriving text
+    /// re-raise it. Set too by the writers that settle a row with no reply
+    /// still to come: `revert_cancelled_turn` and `hand_over`, after which no
+    /// reply follows, and `settle_stale_waiting`, whose turn ended a whole
+    /// `waiting_settle_ms` earlier (10 min by default, against a late flush's
+    /// median of 7.6s). Cleared by every `apply_set`, so each main-agent event
+    /// starts it over.
+    ///
+    /// It speaks for the main agent's own state, the base under a subagent
+    /// prompt, which `apply_set` reaches through `with_base`. Opening a prompt
+    /// leaves it alone although the row then shows a `Blocked` overlay the flag
+    /// says nothing about; that is safe only because `attention()` answers
+    /// `Moot` for every status but `Done`, so no reader asks about a `Blocked`
+    /// row. Settling the last prompt writes the base back verbatim, and the
+    /// flag speaks for the row again. The watcher's promotion to `Working`
+    /// leaves it too, on a row no read acts on until the next `apply_set`
+    /// clears it.
+    ///
+    /// Read by [`AgentSession::reply_arrived`]. Claude Code flushes the reply
+    /// before `Stop` in most turns, and then nothing moves `content_at` past
+    /// `state_entered_at` afterwards, so the timestamps alone cannot say the
+    /// reply is in. In memory only, like `attended_at`.
+    #[serde(skip)]
+    pub reply_complete: bool,
     /// Wall-clock ms, **this machine's clock**, of the moment this device last
     /// saw a synced row's [`content_at`](Self::content_at) rise. `None` on every
     /// local row, where it would mean nothing: a local row's content is produced
@@ -1019,9 +1051,10 @@ impl AgentSession {
     /// self-falsifying — there is no attention-clearing code anywhere in the hook
     /// path, the watcher, the reaper or the sync ingest, and none is needed.
     ///
-    /// The second term is not redundant with the first. `Stop` settles a row
-    /// `Done` *before* Claude Code flushes the final reply to JSONL, and the
-    /// watcher's `apply_text_entries` bumps only `updated`, never
+    /// The second term is not redundant with the first. `Stop` can settle a row
+    /// `Done` *before* Claude Code flushes the final reply to JSONL (about one
+    /// turn in seven, measured over November and December 2026, a median 7.6s
+    /// early), and the watcher's `apply_text_entries` bumps only `updated`, never
     /// `state_entered_at` — so a read that happened in that gap would otherwise
     /// count as having seen text that hadn't arrived yet.
     pub(crate) fn content_at(&self) -> i64 {
@@ -1033,6 +1066,13 @@ impl AgentSession {
             .map(|e| e.timestamp)
             .unwrap_or(0);
         self.state_entered_at.max(newest_assistant)
+    }
+
+    /// Whether the reply of the turn that set the current state is on the row:
+    /// the state was settled with its text complete ([`Self::reply_complete`]),
+    /// or text has arrived since the state began.
+    pub(crate) fn reply_arrived(&self) -> bool {
+        self.reply_complete || self.content_at() > self.state_entered_at
     }
 
     /// Whether this row is finished-and-unread, finished-and-read, or not asking
@@ -1370,6 +1410,7 @@ impl AppState {
         let mut sessions = self.sessions.lock().unwrap();
         let dialog_entry = input.dialog_entry.clone();
         if let Some(existing) = sessions.iter_mut().find(|s| s.id == input.id) {
+            existing.reply_complete = false;
             // A pending subagent prompt overlays the row, and this is the main
             // agent's own event, so everything below reads and writes the base
             // underneath it (see `with_base`); the row stays BLOCK when gated.
@@ -1744,6 +1785,7 @@ fn new_session(
         terminal_stale_at: None,
         canary: Canary::Off,
         attended_at: None,
+        reply_complete: false,
         content_seen_at: None,
         origin_label: None,
         // Carried where the event that creates the row is itself a relayed
@@ -1806,6 +1848,8 @@ impl AppState {
         s.state_entered_at = now_ms;
         s.waiting_backstop_armed = false;
         s.clean_claim_at = None;
+        // The departed session's reply is whatever the dialog already holds.
+        s.reply_complete = true;
         end_exchange_on_settle(s, Status::Done);
         s.input_tokens = None;
         append_boundary(s, BoundaryKind::Ended, now_ms);
@@ -1864,6 +1908,8 @@ impl AppState {
                 prior => prior,
             };
             end_exchange_on_settle(s, s.status);
+            // The cancelled turn produces no reply.
+            s.reply_complete = true;
             s.state_entered_at = now_ms;
             s.updated = now_ms;
             Some((s.status, gated))
@@ -1930,6 +1976,7 @@ impl AppState {
         }
         s.status = Status::Done;
         end_exchange_on_settle(s, Status::Done);
+        s.reply_complete = true;
         s.state_entered_at = now_ms;
         s.updated = now_ms;
         true
@@ -2231,6 +2278,24 @@ impl AppState {
         }
         changed
     }
+
+    /// Record whether the text the event that just settled the row speaks for is
+    /// all on the row ([`AgentSession::reply_complete`], whose doc lists which
+    /// events set it). Called after that event's `apply_set`, which cleared the
+    /// flag. `reply` is the final text a `Stop` carried, in the form the watcher
+    /// stores (`adapters::claude::final_reply`): the flag is set where the dialog
+    /// already holds it as this turn's reply, and a text that does not match
+    /// leaves the flag false, so the row waits for the reply to arrive. `None`
+    /// is an event that settled with no text to come, and sets the flag.
+    pub fn note_final_reply(&self, id: &str, reply: Option<&str>) {
+        let mut sessions = self.sessions.lock().unwrap();
+        if let Some(s) = sessions.iter_mut().find(|s| s.id == id) {
+            s.reply_complete = match reply {
+                Some(reply) => turn_reply_index(&s.dialog).is_some_and(|i| s.dialog[i].text == reply),
+                None => true,
+            };
+        }
+    }
 }
 
 /// How long after the watcher's copy of a queued prompt the same prompt's
@@ -2278,6 +2343,34 @@ pub fn without_queued_echoes(dialog: Vec<DialogEntry>) -> Vec<DialogEntry> {
         shown.push(entry);
     }
     shown
+}
+
+/// Index of the reply of the turn `ts` falls into, if that turn holds one: its
+/// last assistant entry. The one statement of what a turn is, which the
+/// watcher's merge (`merge_dialog_entries`, through [`turn_reply_index`]) and
+/// the sync receiver's (`sync::merge_synced_dialog`) both apply, so the two
+/// cannot come to pick different replies for one turn.
+///
+/// A user entry and a separator each open a turn, so the turn containing `ts`
+/// runs from just past the last of those at or before `ts` up to the next one.
+/// A separator ends a turn exactly as a user entry does, or a reply arriving
+/// first after a `/clear` or compact boundary would reach back across it to the
+/// pre-boundary reply. An assistant entry stamped inside that span is the reply
+/// being written there, whatever its timestamp says relative to the rest of the
+/// dialog.
+pub(crate) fn turn_assistant_at(dialog: &[DialogEntry], ts: i64) -> Option<usize> {
+    let opens_turn = |e: &DialogEntry| e.role == DialogRole::User || e.role == DialogRole::Separator;
+    let start = dialog.iter().rposition(|e| e.timestamp <= ts && opens_turn(e)).map_or(0, |i| i + 1);
+    let end = dialog.iter().skip(start).position(opens_turn).map_or(dialog.len(), |i| start + i);
+    dialog[start..end].iter().rposition(|e| e.role == DialogRole::Assistant).map(|i| start + i)
+}
+
+/// Where the reply of the turn `dialog` ends in sits, if it has one yet. The
+/// watcher keeps one reply per turn and rewrites it in place as the turn
+/// streams (`merge_dialog_entries`), so the turn it writes to is always the
+/// last one, whatever the timestamps say.
+fn turn_reply_index(dialog: &[DialogEntry]) -> Option<usize> {
+    turn_assistant_at(dialog, i64::MAX)
 }
 
 /// Merge `incoming` dialog entries (chronological order) into `dialog` with
@@ -2329,15 +2422,7 @@ pub fn merge_dialog_entries(dialog: &mut Vec<DialogEntry>, incoming: &[DialogEnt
                 if dialog.iter().any(|e| e.role == DialogRole::Assistant && e.timestamp == entry.timestamp && e.text == entry.text) {
                     continue;
                 }
-                // A separator ends a turn exactly as a user entry does, so the
-                // scan stops at both — otherwise a reply arriving first after a
-                // `/clear` or compact boundary would reach back across it and
-                // overwrite the pre-boundary reply.
-                let tail_idx = dialog.iter().enumerate().rev()
-                    .take_while(|(_, e)| e.role != DialogRole::User && e.role != DialogRole::Separator)
-                    .find(|(_, e)| e.role == DialogRole::Assistant)
-                    .map(|(i, _)| i);
-                if let Some(i) = tail_idx {
+                if let Some(i) = turn_reply_index(dialog) {
                     if dialog[i].text == entry.text {
                         continue;
                     }
@@ -2598,7 +2683,7 @@ mod tests {
 
     #[test]
     fn assistant_text_flushed_after_stop_re_raises_attention() {
-        // `Stop` settles the row Done *before* Claude Code flushes the final
+        // `Stop` can settle the row Done *before* Claude Code flushes the final
         // reply, and `apply_text_entries` bumps only `updated`. Without the
         // dialog term in `content_at`, a read landing in that gap would count as
         // having seen text that hadn't arrived.
@@ -3416,6 +3501,97 @@ mod tests {
         }
     }
 
+    /// A row whose turn was prompted with "fix foo", whose watcher captured
+    /// `streamed` before the `Stop`, and which a `Stop` has just settled `Done`.
+    fn stopped_after(streamed: &str) -> AppState {
+        let state = AppState::new();
+        state.apply_set(set_with_dialog("a", Status::Working, "fix foo"), 1_000, NO_CONTINUATIONS, None);
+        state.apply_text_entries("a", &[(DialogRole::Assistant, streamed.to_string())], 2_000);
+        state.apply_set(set_no_label("a", Status::Done), 2_050, NO_CONTINUATIONS, None);
+        state
+    }
+
+    #[test]
+    fn a_reply_flushed_before_stop_counts_as_arrived() {
+        // The usual order: the reply is in the dialog, stamped before the `Stop`,
+        // so nothing moves `content_at` past the state's start.
+        let state = stopped_after("All done.");
+        assert!(!get(&state, "a").reply_arrived(), "timestamps alone cannot tell");
+        state.note_final_reply("a", Some("All done."));
+        assert!(get(&state, "a").reply_arrived());
+    }
+
+    #[test]
+    fn text_streamed_mid_turn_is_not_the_final_reply() {
+        // The reply flushes after the `Stop`, and what the dialog holds is an
+        // earlier message of the same turn.
+        let state = stopped_after("Checking the tests first.");
+        state.note_final_reply("a", Some("All done."));
+        assert!(!get(&state, "a").reply_arrived());
+        state.apply_text_entries("a", &[(DialogRole::Assistant, "All done.".to_string())], 9_000);
+        assert!(get(&state, "a").reply_arrived(), "arrives once the reply is written");
+    }
+
+    #[test]
+    fn the_next_event_clears_the_complete_reply() {
+        let state = stopped_after("All done.");
+        state.note_final_reply("a", Some("All done."));
+        state.apply_set(set_with_dialog("a", Status::Working, "and bar"), 3_000, NO_CONTINUATIONS, None);
+        assert!(!get(&state, "a").reply_complete);
+    }
+
+    #[test]
+    fn a_row_settled_with_no_reply_to_come_counts_as_arrived() {
+        // Settled by a writer other than a `Stop`, with no newer text to move
+        // `content_at`: a read of these rows has nothing still to wait for.
+        let state = AppState::new();
+        state.apply_set(set_with_dialog("a", Status::Working, "fix foo"), 1_000, NO_CONTINUATIONS, None);
+        assert_eq!(state.revert_cancelled_turn("a", 2_000), Some((Status::Done, false)));
+        assert!(get(&state, "a").reply_arrived(), "a cancelled turn produces no reply");
+
+        state.apply_set(set("b", Status::Waiting, "run tests"), 0, NO_CONTINUATIONS, None);
+        assert!(state.settle_stale_waiting("b", 0, 600_000));
+        assert!(get(&state, "b").reply_arrived(), "the turn ended a whole window earlier");
+
+        state.apply_set(set("c", Status::Blocked, "has a question"), 0, NO_CONTINUATIONS, None);
+        state.hand_over("c", 5_000).expect("row exists");
+        assert!(get(&state, "c").reply_arrived(), "the departed session sends no reply");
+    }
+
+    #[test]
+    fn an_event_settled_with_no_text_to_come_counts_as_arrived() {
+        // A turn that ended on a tool call: the dialog holds only text streamed
+        // mid-turn, older than the state, and the `Stop` carried no final text.
+        let state = stopped_after("I'll run the tests.");
+        state.note_final_reply("a", None);
+        assert!(get(&state, "a").reply_arrived(), "a turn with no final text has nothing to flush");
+
+        // A resumed session settles `Done` over a restored, older dialog.
+        let state = AppState::new();
+        state.apply_set(set_with_dialog("b", Status::Working, "fix foo"), 1_000, NO_CONTINUATIONS, None);
+        state.apply_text_entries("b", &[(DialogRole::Assistant, "Fixed.".to_string())], 2_000);
+        state.apply_set(set_no_label("b", Status::Done), 9_000, NO_CONTINUATIONS, None);
+        assert!(!get(&state, "b").reply_arrived());
+        state.note_final_reply("b", None);
+        assert!(get(&state, "b").reply_arrived(), "a resumed session's start begins no turn");
+    }
+
+    #[test]
+    fn the_watcher_and_sync_merges_find_the_same_turn_reply() {
+        let entry = |role, text: &str, timestamp| DialogEntry { role, text: text.into(), timestamp, status: Status::Done, task_start: false, boundary: None };
+        let dialog = vec![
+            entry(DialogRole::User, "fix foo", 1),
+            entry(DialogRole::Assistant, "Fixed.", 2),
+            entry(DialogRole::Separator, "", 3),
+            entry(DialogRole::User, "and bar", 4),
+            entry(DialogRole::Assistant, "Looking.", 5),
+            entry(DialogRole::Assistant, "Done.", 6),
+        ];
+        assert_eq!(turn_reply_index(&dialog), Some(5));
+        assert_eq!(turn_assistant_at(&dialog, 2), Some(1));
+        assert_eq!(turn_reply_index(&dialog[..3]), None, "a separator ends the turn before it");
+    }
+
     #[test]
     fn dialog_entry_pushed_for_user_prompt() {
         let state = AppState::new();
@@ -3751,6 +3927,7 @@ why did this become the task?");
             terminal_stale_at: None,
             canary: Canary::Off,
             attended_at: None,
+            reply_complete: false,
             content_seen_at: None,
             origin_label: None,
             relay_exchange_from: None,
@@ -4054,6 +4231,7 @@ why did this become the task?");
             terminal_stale_at: None,
             canary: Canary::Off,
             attended_at: None,
+            reply_complete: false,
             content_seen_at: None,
             origin_label: None,
             relay_exchange_from: None,

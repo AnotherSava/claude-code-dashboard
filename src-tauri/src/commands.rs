@@ -211,9 +211,10 @@ pub(crate) fn sort_rows(rows: &mut [AgentSession], order: SessionSort, group_by_
 /// the observation behind it travels nowhere.
 /// `state_entered_at` is untouched, so the row keeps counting from when
 /// the agent finished instead of restarting from when it was read. And the
-/// late-flush case needs no machinery: `Stop` settles a row `Done` before Claude
-/// Code writes the final reply, so a read landing in that gap is undone for free
-/// the moment the text arrives and moves `content_at` past the stamp.
+/// late-flush case needs no machinery: where `Stop` settles a row `Done` before
+/// Claude Code writes the final reply (about one turn in seven), a read landing
+/// in that gap is undone for free the moment the text arrives and moves
+/// `content_at` past the stamp.
 ///
 /// **Remote rows are skipped, and that is what makes them work.** They arrive
 /// with `read` already set — `sync::ingest` writes the origin's own verdict from
@@ -1737,8 +1738,8 @@ mod tests {
 
     #[test]
     fn a_late_assistant_flush_undoes_the_read_with_no_extra_machinery() {
-        // `Stop` settles the row Done *before* Claude Code writes the final reply.
-        // A read landing in that gap must not swallow the answer — and doesn't,
+        // `Stop` can settle the row Done *before* Claude Code writes the final
+        // reply. A read landing in that gap must not swallow the answer — and doesn't,
         // because the stamp is derived from `content_at` at every emit rather than
         // written into `AppState`.
         let mut r = row("a", Status::Done, 1_000, Some(2_000));

@@ -757,6 +757,7 @@ fn seed_dev_sessions(app: &tauri::AppHandle) {
                 instruction_drift: false,
                 canary: crate::state::Canary::Off,
                 attended_at: None,
+                reply_complete: false,
                 content_seen_at: None,
                 origin_label: None,
                 relay_exchange_from: None,

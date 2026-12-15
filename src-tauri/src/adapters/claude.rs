@@ -59,14 +59,15 @@ const MARKER_HEX_LEN: usize = 4;
 /// result trimmed. A no-op when the template has no placeholder, has an empty
 /// prefix, or the text carries no marker; it also clears a stale marker a prior
 /// session's (now-rotated) nonce left in restored history. Shared by
-/// `classify_stop` (before question detection) and the transcript watcher (before
-/// storing dialog text) so the two can't diverge. **Callers gate this on
-/// `Config::instruction_canary_enabled`** (passing an empty template / skipping
-/// the call when the feature is off) so a user who never enabled the canary never
-/// has an incidental hex comment touched; when the feature *is* on, a comment that
+/// `classify_stop` (before question detection) and [`stored_assistant_text`]
+/// (before dialog text is stored or matched) so the two can't diverge. **Callers
+/// gate this on `Config::instruction_canary_enabled`** through
+/// [`canary_template`], whose empty template makes this a plain trim when the
+/// feature is off, so a user who never enabled the canary never has an
+/// incidental hex comment touched; when the feature *is* on, a comment that
 /// exactly matches the marker shape is collateral-stripped — the accepted cost of
 /// opting in.
-pub(crate) fn strip_response_marker(text: &str, template: &str) -> String {
+fn strip_response_marker(text: &str, template: &str) -> String {
     let Some((prefix, suffix)) = template.split_once("{nonce}") else {
         return text.trim().to_string();
     };
@@ -92,6 +93,37 @@ pub(crate) fn strip_response_marker(text: &str, template: &str) -> String {
     }
     out.push_str(rest);
     out.trim().to_string()
+}
+
+/// The marker template [`strip_response_marker`] is handed, gated on
+/// `Config::instruction_canary_enabled`: [`CANARY_MARKER`] when the canary is
+/// on, and an empty template, which makes the strip a plain trim, when it is
+/// off.
+pub(crate) fn canary_template(canary_enabled: bool) -> &'static str {
+    if canary_enabled { CANARY_MARKER } else { "" }
+}
+
+/// An assistant text in the form the dialog stores it: trimmed, with the canary
+/// marker stripped where the canary is on. The transcript watcher stores every
+/// assistant entry through this, and `http_server` reads a `Stop` payload's
+/// final text through [`final_reply`] under the same [`canary_template`] before
+/// `AppState::note_final_reply` compares the two, so they match only while both
+/// strip through that one template.
+pub(crate) fn stored_assistant_text(text: &str, canary_enabled: bool) -> String {
+    strip_response_marker(text, canary_template(canary_enabled))
+}
+
+/// The final text a `Stop` payload carries in `last_assistant_message`, trimmed
+/// and stripped of the marker `marker_template` names, or `None` where the turn
+/// ended with no text: the field absent, or nothing left once stripped.
+/// `classify_stop` judges this text, and `http_server` hands it, read under
+/// [`canary_template`], to `AppState::note_final_reply`.
+pub(crate) fn final_reply(payload: &Value, marker_template: &str) -> Option<String> {
+    payload
+        .get("last_assistant_message")
+        .and_then(|v| v.as_str())
+        .map(|t| strip_response_marker(t, marker_template))
+        .filter(|s| !s.is_empty())
 }
 
 fn blocked_label_for(tool_name: &str) -> &'static str {
@@ -190,10 +222,7 @@ pub fn dispatch(event: &str, payload: &Value, cfg: &Config) -> AdapterOutput {
         };
     }
 
-    // Only strip the marker for question detection when the canary is enabled;
-    // an empty template makes `strip_response_marker` a plain trim, so a user who
-    // never turned the feature on never has an incidental hex comment altered.
-    let marker_template = if cfg.instruction_canary_enabled { CANARY_MARKER } else { "" };
+    let marker_template = canary_template(cfg.instruction_canary_enabled);
     let Some(Classification { status, label, reason, waiting_backstop_armed, turn_begun_by, agent_message }) = classify_detailed(event, payload, QuestionRules::from_config(cfg), marker_template) else {
         return AdapterOutput::Ignore;
     };
@@ -206,10 +235,11 @@ pub fn dispatch(event: &str, payload: &Value, cfg: &Config) -> AdapterOutput {
 
     // Assistant text capture is owned by the transcript watcher
     // (`log_watcher::apply_and_emit` → `AppState::apply_text_entries`).
-    // Stop's hook payload reaches the widget before Claude Code flushes the
-    // final assistant turn to disk, so reading the transcript here would
-    // record the previous turn's text. The watcher catches the post-Stop
-    // write via `notify` and upserts the latest text instead.
+    // Stop's hook payload can reach the widget before Claude Code flushes the
+    // final assistant turn to disk (about one turn in seven), so reading the
+    // transcript here would then record the previous turn's text. The watcher
+    // catches the write via `notify` whichever side of Stop it lands and
+    // upserts the latest text instead.
     //
     // For UserPromptSubmit, take the *raw* prompt — not the cleaned `label`
     // — so the history window preserves newlines and the user's original
@@ -384,19 +414,16 @@ fn task_type(task: &Value) -> Option<&str> {
 /// nothing is running). Precedence: a hand-back question → `Blocked`; else
 /// background work still running → `Waiting` ("looks done but isn't"); else
 /// `Done`. This replaces the old transcript-scan path and the after-the-fact
-/// `Stop`-was-stale corrections, which existed only because the hook used to
-/// fire before the final turn flushed to JSONL.
+/// `Stop`-was-stale corrections, which existed only because the verdict was
+/// read from the transcript, where `Stop` can arrive before the final turn is
+/// flushed to JSONL.
 fn classify_stop(payload: &Value, rules: QuestionRules, marker_template: &str) -> Classification {
     // Strip the adherence-canary marker (nonce-agnostic) before any question
     // heuristic runs: the marker is appended to the END of the reply, and a
     // trailing `<!-- .. -->` would otherwise defeat the `ends_with('?')` check
     // and pollute the decision-log snippet. The drift verdict itself is decided
     // in `http_server` (it needs the stored nonce); here we only clean the text.
-    let final_text: Option<String> = payload
-        .get("last_assistant_message")
-        .and_then(|v| v.as_str())
-        .map(|t| strip_response_marker(t, marker_template))
-        .filter(|s| !s.is_empty());
+    let final_text = final_reply(payload, marker_template);
 
     if let Some(text) = final_text.as_deref() {
         if let Some(rule) = question_reason(text, rules) {

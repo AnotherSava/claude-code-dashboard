@@ -87,7 +87,7 @@ use crate::peer_message::{build_content, from_id, Delivery, InboxFrame, MessageD
 use crate::remote_history::RemoteHistoryStore;
 use crate::session_registry::InboxLookup;
 use crate::remote_usage::RemoteUsageStore;
-use crate::state::{AgentSession, AppState, DialogEntry, DialogRole, RemoteDevice};
+use crate::state::{turn_assistant_at, AgentSession, AppState, DialogEntry, DialogRole, RemoteDevice};
 use crate::usage_history::{UsageHistoryRecord, UsageHistoryStore};
 
 /// Coalesce window after a state change before pushing.
@@ -2131,20 +2131,6 @@ fn merge_synced_dialog(dialog: &mut Vec<DialogEntry>, incoming: &[DialogEntry]) 
     changed
 }
 
-/// Index of the assistant entry of the turn `ts` falls into, if that turn holds
-/// one.
-///
-/// A user entry and a separator each open a turn, so the turn containing `ts`
-/// runs from just past the last of those at or before `ts` up to the next one.
-/// An assistant entry stamped inside that span is the reply being written
-/// there, whatever its timestamp says relative to the rest of the dialog.
-fn turn_assistant_at(dialog: &[DialogEntry], ts: i64) -> Option<usize> {
-    let opens_turn = |e: &DialogEntry| e.role == DialogRole::User || e.role == DialogRole::Separator;
-    let start = dialog.iter().rposition(|e| e.timestamp <= ts && opens_turn(e)).map_or(0, |i| i + 1);
-    let end = dialog.iter().skip(start).position(opens_turn).map_or(dialog.len(), |i| start + i);
-    dialog[start..end].iter().rposition(|e| e.role == DialogRole::Assistant).map(|i| start + i)
-}
-
 /// Insert `entry` after the last entry it is not older than.
 ///
 /// Scanning from the end makes the ordinary case — an entry newer than
@@ -2377,6 +2363,7 @@ mod tests {
             instruction_drift: false,
             canary: crate::state::Canary::Off,
             attended_at: None,
+            reply_complete: false,
             content_seen_at: None,
             origin_label: None,
             relay_exchange_from: None,
