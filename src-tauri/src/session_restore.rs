@@ -76,9 +76,9 @@
 //! not return until the session's next turn. Not writing the title instead would
 //! be worse: the row and the tab would then disagree about the same session, and
 //! the tab's glyph is what the *next* restart reads. And the row has no watcher
-//! at all until that turn, so no context percentage and no Esc-cancel detection
-//! in the meantime; any user action supplies it, and a session parked on a
-//! question has nothing in flight for either to observe.
+//! at all until that turn, so no context percentage in the meantime; any user
+//! action supplies it. An Esc-cancel needs no watcher, since the `Interrupt`
+//! hook reverts the row in `http_server`.
 //!
 //! **This is a startup task, and it stops when it is done.** Not a reconcile on a
 //! timer — that is what it was first written as, and the timer was defending a
@@ -611,6 +611,7 @@ fn tick(app: &AppHandle, adapter: &dyn crate::terminals::TerminalAdapter) -> Pas
             source: None,
             model: None,
             input_tokens: None,
+            reported_window: None,
             dialog_entry: None,
             waiting_backstop_armed: false,
             turn_begun_by: None,

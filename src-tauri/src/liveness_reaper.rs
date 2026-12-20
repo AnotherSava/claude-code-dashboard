@@ -3,9 +3,9 @@
 //!
 //! `SessionEnd` fires cleanly on `/clear`, but not reliably on `exit` / Ctrl-D /
 //! terminal close (see [`crate::liveness`] for the why). When it doesn't fire,
-//! the row is stranded — e.g. the user cancels a prompt with Esc and types
-//! `exit` before the watcher settles it, leaving the row wedged in `Working`
-//! with its console already gone.
+//! the row is stranded — e.g. the user types `exit` while the row still shows
+//! a state the session never settled, leaving it wedged with its console
+//! already gone.
 //!
 //! This task is the backstop. Each tick it takes one process enumeration and
 //! checks every pid-keyed member of every row ([`Members::pid_members`]) — not

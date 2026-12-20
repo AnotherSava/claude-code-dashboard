@@ -69,7 +69,7 @@ The dev profile carries line tables rather than full DWARF (`[profile.dev]` in `
 
 The app pairs a Rust backend (Tauri v2) with a Svelte 5 + Vite frontend rendered in the system webview (WebView2 on Windows, WKWebView on macOS). The Rust side owns all state and external I/O; the frontend is a pure view that subscribes to Tauri events and issues invoke-style commands for window control. External tools integrate via an embedded `axum` HTTP server on `127.0.0.1:9077`, bypassing the frontend entirely.
 
-The source-of-truth `AgentSession` state lives behind a `Mutex` in Rust. Hook events reach it through `state::apply_set`, which enforces the sticky-label rules, the working-time accumulator and the task boundary in one place whatever the origin. The other writers each own one narrow transition and never choose a label: the transcript watcher's promotion to working and its Esc-cancel revert, the WAIT backstop, the liveness reaper's member drop and row removal, the hand-over that settles a row to done when its main session leaves, a restart's restore, and a subagent's permission prompt. Sessions running on another device arrive pre-enriched over sync and live in a separate map; `commands::resolved_snapshot` is the one place the two sets combine.
+The source-of-truth `AgentSession` state lives behind a `Mutex` in Rust. Hook events reach it through `state::apply_set`, which enforces the sticky-label rules, the working-time accumulator and the task boundary in one place whatever the origin. The other writers each own one narrow transition and never choose a label: the transcript watcher's promotion to working, the `Interrupt` hook's Esc-cancel revert, the WAIT backstop, the liveness reaper's member drop and row removal, the hand-over that settles a row to done when its main session leaves, a restart's restore, and a subagent's permission prompt. Sessions running on another device arrive pre-enriched over sync and live in a separate map; `commands::resolved_snapshot` is the one place the two sets combine.
 
 ## Project structure
 
@@ -202,7 +202,7 @@ Rust tests live inline in `#[cfg(test)]` modules next to the code they cover —
 
 - `state::tests` — sticky-label machine, working-time accumulator, error transitions, the subagent-prompt overlay.
 - `label_policy::tests` — the `(label, original_prompt)` decision extracted from `apply_set`.
-- `log_watcher::tests` — the transcript parser (`infer_state`, `split_complete`), the promote-to-`working`-only merge policy, and the `[Request interrupted by user]` cancel marker.
+- `log_watcher::tests` — the transcript parser (`infer_state`, `split_complete`), the promote-to-`working`-only merge policy, and the `[Request interrupted by user]` marker that must not promote.
 - `sync::tests` — the receive-side `ingest` (namespacing, dialog seeding, the attended verdict), the pulled-dialog merge, and the source/token guard that fronts every sync route.
 - `adapters::claude::tests` — `classify` / `classify_stop`, `derive_chat_id`, `clean_prompt`, `is_a_question` / `question_reason` / `evidence_snippet`, and the outer `dispatch`.
 - `terminals::*::tests` — the verdicts over the adapter seam's vocabulary, which are pure and so are tested once for every terminal rather than per platform.

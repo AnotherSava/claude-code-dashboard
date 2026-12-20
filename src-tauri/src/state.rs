@@ -32,8 +32,9 @@ pub enum Status {
     Working,
     /// Held active by background work after the main turn already settled —
     /// "looks done but isn't". Set at `Stop` time from the hook's
-    /// `background_tasks` payload (see `adapters::claude::classify_stop`); the
-    /// next turn's `Stop` (empty `background_tasks`) settles it to `Done`.
+    /// `background_tasks` or `session_crons` (a pending wakeup; see
+    /// `adapters::claude::classify_stop`); the next turn's `Stop` reporting
+    /// neither settles it to `Done`.
     /// Rendered light-blue as "WAIT".
     Waiting,
     /// Blocked on the user: a question, a tool-permission prompt, or an MCP
@@ -287,6 +288,17 @@ pub struct TaskLine {
     pub text: String,
 }
 
+/// A context window Claude Code reported for a model, from a `Stop` hook's
+/// `model` and `context_window.context_window_size`. Kept with the model it was
+/// reported for, so a later model switch, which a `Stop` reports again only at
+/// the end of its turn, falls back to `config.context_window_tokens` rather than
+/// measuring against another model's window.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ReportedWindow {
+    pub model: String,
+    pub tokens: u64,
+}
+
 #[derive(Clone, Debug, Serialize, Deserialize)]
 pub struct AgentSession {
     pub id: String,
@@ -345,15 +357,19 @@ pub struct AgentSession {
     pub source: String,
     pub model: Option<String>,
     pub input_tokens: Option<u64>,
+    /// The context window the session's own `Stop` last reported; see
+    /// [`ReportedWindow`]. Read through `notifications::session_window`.
+    #[serde(default)]
+    pub reported_window: Option<ReportedWindow>,
     pub updated: i64,
     pub state_entered_at: i64,
     pub working_accumulated_ms: u64,
     /// Only meaningful while `status == Waiting`: `true` when the WAIT is held
-    /// by at least one silently-killable background task (a `shell` command),
-    /// which the `waiting_settle` time-backstop must cover. A subagent-only WAIT
-    /// leaves this `false` — a background subagent always resolves with a
-    /// completion turn, so time-settling it would falsely mark a live subagent
-    /// Done. Set by `apply_set` from the `Stop` classification. Internal
+    /// by at least one silently-killable background task (a `shell` command or
+    /// a `monitor`), which the `waiting_settle` time-backstop must cover. Any
+    /// other WAIT (a subagent, a pending wakeup) leaves this `false` — each
+    /// resolves with a turn of its own, so time-settling it would falsely mark
+    /// live work Done. Set by `apply_set` from the `Stop` classification. Internal
     /// bookkeeping, never serialized — so it cannot survive a restart, and a WAIT
     /// restored without it would be one the backstop can never settle. That is
     /// one of the reasons `session_restore::restored_status` refuses to bring a
@@ -715,6 +731,16 @@ pub struct AgentSession {
     /// [`row_line`](Self::row_line), for the same reasons.
     #[serde(default)]
     pub shown_name: String,
+    /// The context window the widget measures this row's tokens against, the
+    /// `notifications::session_window` verdict that the context alert, the tray
+    /// border and the title's `[N%]` suffix measure by, so the token colour
+    /// cannot disagree with them.
+    ///
+    /// Always `None` in `AppState` and stamped by `commands::display_snapshot`
+    /// beside [`row_line`](Self::row_line), for the same reasons, where `None`
+    /// then means no window is known for the row's model.
+    #[serde(default)]
+    pub context_window: Option<u64>,
     /// The subagent permission prompts open on this row, and the main agent's
     /// own state underneath them. `None` whenever no subagent is waiting on a
     /// dialog, which is nearly always.
@@ -1159,10 +1185,13 @@ pub struct SetInput {
     pub source: Option<String>,
     pub model: Option<String>,
     pub input_tokens: Option<u64>,
+    /// A `Stop`'s reported context window; `None` from every other event.
+    pub reported_window: Option<ReportedWindow>,
     pub dialog_entry: Option<PendingDialogEntry>,
     /// Set by the `Stop` adapter when it classifies `Waiting`: `true` when a
-    /// silently-killable (`shell`) background task holds the WAIT, arming the
-    /// `waiting_settle` backstop. `false` for every other event/status.
+    /// silently-killable (`shell` or `monitor`) background task holds the WAIT,
+    /// arming the `waiting_settle` backstop. `false` for every other
+    /// event/status.
     pub waiting_backstop_armed: bool,
     /// Who began the turn this event belongs to — `Some` with the [`TurnOrigin`]
     /// on a prompt, and `None` from every event that says nothing either way.
@@ -1531,6 +1560,9 @@ impl AppState {
                 if input.input_tokens.is_some() {
                     existing.input_tokens = input.input_tokens;
                 }
+                if input.reported_window.is_some() {
+                    existing.reported_window = input.reported_window;
+                }
                 existing.updated = now_ms;
 
                 if let Some(pending) = dialog_entry {
@@ -1775,6 +1807,7 @@ fn new_session(
         source: input.source.unwrap_or_else(|| "claude-code".to_string()),
         model: input.model,
         input_tokens: input.input_tokens,
+        reported_window: input.reported_window,
         updated: now_ms,
         state_entered_at,
         working_accumulated_ms: 0,
@@ -1799,6 +1832,7 @@ fn new_session(
         name_shared_by: None,
         controlled: false,
         row_line: None,
+        context_window: None,
         task_lines: Vec::new(),
         dialog_rev: 0,
         shown_name: String::new(),
@@ -1860,20 +1894,18 @@ impl AppState {
 
     /// Revert a `Working` session whose turn was cancelled with Esc back to the
     /// status it held *before* the turn started (`status_before_working`),
-    /// rather than blanket-`Idle`. Called by the transcript watcher on the
-    /// "[Request interrupted by user]" marker — an Esc emits no lifecycle hook,
-    /// so without this the row would stay `Working` forever (and the watcher's
-    /// own `infer_state` would
-    /// otherwise re-promote the marker as user input). The cancelled turn
+    /// rather than blanket-`Idle`. Called on Claude Code's `Interrupt` hook — an
+    /// interrupted turn fires no `Stop`, so without this the row would stay
+    /// `Working` until the next prompt. The cancelled turn
     /// produced nothing, so the row should look as if the prompt never landed:
     /// a reply aborted mid-question reverts to `Blocked`, so the user's real
     /// answer is an approval-cycle reply (no task boundary) instead of a fresh
     /// task that clobbers `original_prompt`. A turn cancelled while `Blocked`
     /// is reverted the same way: Esc on an `AskUserQuestion`, a plan approval
-    /// or a permission dialog writes the marker with no hook, and the dialog it
-    /// closes is the only thing holding the row BLOCK — a `Stop`'s `Blocked`
-    /// ends its turn, so no marker can follow it before the next prompt moves
-    /// the row to `Working`. No-op for any other status, so a turn that already
+    /// or a permission dialog interrupts the turn, and the dialog it closes is
+    /// the only thing holding the row BLOCK — a `Stop`'s `Blocked` ends its
+    /// turn, so no interrupt can follow it before the next prompt moves the row
+    /// to `Working`. No-op for any other status, so a turn that already
     /// settled is left alone. Mirrors `apply_set`'s Working→non-Working
     /// accounting (banks the elapsed run, resets the timer); a `Blocked` row's
     /// run was banked when it left `Working`.
@@ -2460,6 +2492,7 @@ pub(crate) fn test_row(id: &str, status: Status, state_entered_at: i64, attended
             source: None,
             model: None,
             input_tokens: None,
+            reported_window: None,
             dialog_entry: None,
             waiting_backstop_armed: false,
             turn_begun_by: None,
@@ -2511,6 +2544,7 @@ mod tests {
             source: None,
             model: None,
             input_tokens: None,
+            reported_window: None,
             dialog_entry: None,
             waiting_backstop_armed: false,
             turn_begun_by: None,
@@ -2528,6 +2562,7 @@ mod tests {
             source: None,
             model: None,
             input_tokens: None,
+            reported_window: None,
             dialog_entry: None,
             waiting_backstop_armed: false,
             turn_begun_by: None,
@@ -2989,8 +3024,8 @@ mod tests {
         state.apply_set(set("a", Status::Blocked, "Push?"), 10_000, NO_CONTINUATIONS, None);
         // User submits a typo'd reply, which enters Working from Blocked...
         state.apply_set(set("a", Status::Working, "ny"), 12_000, NO_CONTINUATIONS, None);
-        // ...then cancels it with Esc (no Stop hook) — the watcher calls
-        // revert_cancelled_turn on the interrupt marker.
+        // ...then cancels it with Esc (no Stop hook) — the `Interrupt` hook
+        // calls revert_cancelled_turn.
         assert_eq!(state.revert_cancelled_turn("a", 13_000), Some((Status::Blocked, false)));
         let reverted = get(&state, "a");
         assert_eq!(reverted.status, Status::Blocked, "cancelled reply reverts to the pending question");
@@ -3016,9 +3051,9 @@ mod tests {
 
     #[test]
     fn revert_cancelled_turn_reverts_a_turn_cancelled_on_a_dialog() {
-        // Esc on an AskUserQuestion (or a permission dialog) writes the interrupt
-        // marker with no hook, while PreToolUse has the row on BLOCK. The dialog
-        // is gone, so the row goes back to where the prompt found it.
+        // Esc on an AskUserQuestion (or a permission dialog) fires the `Interrupt`
+        // hook while PreToolUse has the row on BLOCK. The dialog is gone, so the
+        // row goes back to where the prompt found it.
         let state = AppState::new();
         state.apply_set(set("a", Status::Working, "first task"), 0, NO_CONTINUATIONS, None);
         state.apply_set(set_no_label("a", Status::Done), 1_000, NO_CONTINUATIONS, None);
@@ -3292,6 +3327,7 @@ mod tests {
                 source: None,
                 model: Some("claude-opus-4-7".into()),
                 input_tokens: Some(50_000),
+                reported_window: None,
                 dialog_entry: None,
                 waiting_backstop_armed: false,
                 turn_begun_by: None,
@@ -3362,7 +3398,7 @@ mod tests {
         // End-to-end guard against the recurring "row shows 'y' as the task"
         // bug: an approval reply can arrive when the row is Done or Idle rather
         // than Blocked — e.g. the user cancelled a mis-typed reply with Esc
-        // (the watcher reverts the turn via the interrupt marker), then typed the
+        // (the `Interrupt` hook reverts the turn), then typed the
         // real "y". From
         // Done/Idle that "y" would be a task boundary; with the default
         // continuation list it must preserve original_prompt instead.
@@ -3469,6 +3505,7 @@ mod tests {
             source: None,
             model: None,
             input_tokens: None,
+            reported_window: None,
             dialog_entry: Some(PendingDialogEntry {
                 role: DialogRole::User,
                 text: label.to_string(),
@@ -3489,6 +3526,7 @@ mod tests {
             source: None,
             model: None,
             input_tokens: None,
+            reported_window: None,
             dialog_entry: Some(PendingDialogEntry {
                 role: DialogRole::Assistant,
                 text: agent_text.to_string(),
@@ -3917,6 +3955,7 @@ why did this become the task?");
             source: "claude".into(),
             model: None,
             input_tokens: None,
+            reported_window: None,
             updated: 0,
             state_entered_at: 0,
             working_accumulated_ms: 0,
@@ -3939,6 +3978,7 @@ why did this become the task?");
             name_shared_by: None,
             controlled: false,
             row_line: None,
+            context_window: None,
             task_lines: Vec::new(),
             dialog_rev: 0,
             shown_name: String::new(),
@@ -4221,6 +4261,7 @@ why did this become the task?");
             source: "claude".into(),
             model: None,
             input_tokens: None,
+            reported_window: None,
             updated: 0,
             state_entered_at: 0,
             working_accumulated_ms: 0,
@@ -4243,6 +4284,7 @@ why did this become the task?");
             name_shared_by: None,
             controlled: false,
             row_line: None,
+            context_window: None,
             task_lines: Vec::new(),
             dialog_rev: 0,
             shown_name: String::new(),

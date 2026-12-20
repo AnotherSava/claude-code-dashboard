@@ -11,7 +11,7 @@ use serde_json::Value;
 
 use crate::adapters::{AdapterOutput, SubagentEffect};
 use crate::config::Config;
-use crate::state::{DialogRole, PendingDialogEntry, SetInput, Status, SubagentPromptRequest, TurnOrigin};
+use crate::state::{DialogRole, PendingDialogEntry, ReportedWindow, SetInput, Status, SubagentPromptRequest, TurnOrigin};
 
 /// Built-in Claude Code tools that pause the model on a user decision. The
 /// call's `tool_use` block reaches the JSONL transcript while the dialog is
@@ -157,6 +157,15 @@ fn background_tasks(payload: &Value) -> Option<&Vec<Value>> {
     payload.get("background_tasks").and_then(|v| v.as_array()).filter(|tasks| !tasks.is_empty())
 }
 
+/// A `Stop`'s pending session wakeups, `None` when there are none.
+fn session_crons(payload: &Value) -> Option<&Vec<Value>> {
+    payload.get("session_crons").and_then(|v| v.as_array()).filter(|crons| !crons.is_empty())
+}
+
+/// The `background_tasks` types a user can stop with no hook and nothing written
+/// to the transcript, so only a time backstop can settle a WAIT they hold.
+const SILENTLY_ENDING_TASKS: [&str; 2] = ["shell", "monitor"];
+
 /// Where a session's subagents write their transcripts: beside the main
 /// transcript, in a directory named after it (`<id>.jsonl` → `<id>/subagents`).
 /// A workflow's agents sit further down, under `workflows/<run>/`.
@@ -210,6 +219,13 @@ pub fn dispatch(event: &str, payload: &Value, cfg: &Config) -> AdapterOutput {
             Some(model) => AdapterOutput::ModelSwitched { id: chat_id, model: model.to_string() },
             None => AdapterOutput::Ignore,
         };
+    }
+
+    // Claude Code fires no `Stop` for an interrupted turn. `Interrupt` (2.1.335)
+    // fires for the main conversation's turn only, never a subagent's.
+    if event == "Interrupt" {
+        let field = |k: &str| payload.get(k).and_then(|v| v.as_str()).unwrap_or("").to_string();
+        return AdapterOutput::Interrupted { id: chat_id, source: field("source"), reason: field("reason") };
     }
 
     // A subagent ended, normally or interrupted: none of its permission
@@ -279,8 +295,9 @@ pub fn dispatch(event: &str, payload: &Value, cfg: &Config) -> AdapterOutput {
             status,
             label,
             source: Some("claude".into()),
-            model: session_start_model(event, payload),
-            input_tokens: None,
+            model: reported_model(event, payload),
+            input_tokens: resumed_context_tokens(event, payload),
+            reported_window: stop_context_window(event, payload),
             dialog_entry,
             waiting_backstop_armed,
             turn_begun_by,
@@ -295,14 +312,37 @@ pub fn dispatch(event: &str, payload: &Value, cfg: &Config) -> AdapterOutput {
     }
 }
 
-/// The model a `SessionStart` names, which Claude Code includes only
-/// sometimes; `None` for every other event and where it is absent, which leaves
-/// the row's model to the transcript watcher.
-fn session_start_model(event: &str, payload: &Value) -> Option<String> {
-    if event != "SessionStart" {
+/// The model a `SessionStart` or a `Stop` names, which Claude Code includes
+/// on `SessionStart` only sometimes and on `Stop` from 2.1.345; `None` for every
+/// other event and where it is absent, which leaves the row's model to the
+/// transcript watcher. Tool and permission hooks carry a `model` too, but one a
+/// subagent raised names the subagent's.
+fn reported_model(event: &str, payload: &Value) -> Option<String> {
+    if event != "SessionStart" && event != "Stop" {
         return None;
     }
     payload.get("model").and_then(|v| v.as_str()).map(str::trim).filter(|m| !m.is_empty()).map(str::to_string)
+}
+
+/// The context window a `Stop` reports for its model (Claude Code 2.1.345 and
+/// later), so the row's gauge needs no configured window for that model.
+fn stop_context_window(event: &str, payload: &Value) -> Option<ReportedWindow> {
+    if event != "Stop" {
+        return None;
+    }
+    let model = reported_model(event, payload)?;
+    let tokens = payload.get("context_window")?.get("context_window_size")?.as_u64().filter(|t| *t > 0)?;
+    Some(ReportedWindow { model, tokens })
+}
+
+/// The prompt a resumed session's first request re-sends (`context_tokens` on a
+/// `SessionStart` whose `source` is `resume`), which fills the context gauge
+/// before the transcript watcher has read a reply.
+fn resumed_context_tokens(event: &str, payload: &Value) -> Option<u64> {
+    if event != "SessionStart" || payload.get("source").and_then(|v| v.as_str()) != Some("resume") {
+        return None;
+    }
+    payload.get("context_tokens").and_then(|v| v.as_u64()).filter(|t| *t > 0)
 }
 
 /// Derive a friendly `chat_id` from `cwd` relative to `projects_root`.
@@ -356,9 +396,10 @@ struct Classification {
     label: Option<String>,
     reason: String,
     /// Only meaningful when `status == Waiting`: whether the WAIT is held by a
-    /// silently-killable background task (a `shell` command), which the
-    /// `waiting_settle` time-backstop must cover. A subagent-only WAIT sets this
-    /// `false` so the backstop leaves the row to the subagent's completion turn.
+    /// silently-killable background task (a `shell` command or a `monitor`),
+    /// which the `waiting_settle` time-backstop must cover. Any other WAIT (a
+    /// subagent, a pending wakeup) sets this `false` so the backstop leaves the
+    /// row to that work's own turn.
     waiting_backstop_armed: bool,
     /// Who began the turn — `Some` only on `UserPromptSubmit`, the one event that
     /// is a prompt arriving, and `None` from every other event because they say
@@ -381,7 +422,7 @@ impl Classification {
     }
 
     /// A `Waiting` classification carrying whether the time-backstop should arm
-    /// (a `shell` background task is in flight vs. subagents only).
+    /// (a `shell` task or `monitor` is in flight vs. other work only).
     fn waiting(backstop_armed: bool, reason: impl Into<String>) -> Self {
         Self { status: Status::Waiting, label: None, reason: reason.into(), waiting_backstop_armed: backstop_armed, turn_begun_by: None, agent_message: None }
     }
@@ -441,30 +482,40 @@ fn classify_stop(payload: &Value, rules: QuestionRules, marker_template: &str) -
     // `background_tasks` is present (and non-empty) only while background work is
     // in flight — the signal for the "main turn settled but background work is
     // still running" Waiting state, set here at Stop time instead of scraped from
-    // the transcript's `pendingBackgroundAgentCount`. Label is left unset so the
-    // working task label is preserved while the row waits.
+    // the transcript's `pendingBackgroundAgentCount`. `session_crons` lists the
+    // session's pending wakeups (`ScheduleWakeup`, `/loop`, `CronCreate`), each of
+    // which starts a turn of its own, so a turn that ends with one pending waits
+    // too. Label is left unset so the working task label is preserved while the
+    // row waits.
     //
     // Task `type`s have opposite silent-end semantics, so we arm the
-    // `waiting_settle` time-backstop by kind. Only a background `shell` command
-    // ends silently: the user can kill it via the Claude UI (down-arrow → x),
-    // which fires no hook and writes nothing, so a WAIT it holds would sit stuck
-    // without the backstop. Every Claude-managed kind — `subagent`, `Workflow`,
-    // and any other — instead resolves with a completion `<task-notification>`
-    // that drives a follow-up turn whose `Stop` clears the WAIT, so time-settling
-    // one would falsely mark still-running work Done. Hence: arm *only* when a
-    // `shell` task is in flight. (An earlier "arm unless all-subagent" default
-    // wrongly settled a running Workflow — typed neither shell nor subagent — to
-    // Done after the window; see the printlab regression.)
-    if let Some(tasks) = background_tasks(payload) {
+    // `waiting_settle` time-backstop by kind. A background `shell` command and a
+    // `monitor` end silently: the user can stop either from the Claude UI's task
+    // list (down-arrow → x), which fires no hook and writes nothing, so a WAIT
+    // they hold would sit stuck without the backstop. A Monitor was reported as
+    // `shell` until Claude Code 2.1.329 and was armed then for that reason. Every
+    // other kind — `subagent`, `workflow`, a cron, and any other — instead
+    // resolves with a turn of its own whose `Stop` clears the WAIT, so
+    // time-settling one would falsely mark still-running work Done. Hence: arm
+    // *only* when a `shell` or `monitor` task is in flight. (An earlier "arm
+    // unless all-subagent" default wrongly settled a running Workflow — typed
+    // neither shell nor subagent — to Done after the window; see the printlab
+    // regression.)
+    let tasks = background_tasks(payload);
+    let crons = session_crons(payload);
+    if tasks.is_some() || crons.is_some() {
         // Tally by `type` so an unknown/new kind is named in the log, not bucketed
         // into an opaque "other" (which hid the Workflow case).
         let mut counts: std::collections::BTreeMap<&str, usize> = std::collections::BTreeMap::new();
-        for t in tasks {
+        for t in tasks.into_iter().flatten() {
             *counts.entry(task_type(t).unwrap_or("untyped")).or_default() += 1;
         }
-        let armed = counts.contains_key("shell");
+        if let Some(crons) = crons {
+            *counts.entry("cron").or_default() += crons.len();
+        }
+        let armed = SILENTLY_ENDING_TASKS.iter().any(|kind| counts.contains_key(kind));
         let breakdown = counts.iter().map(|(k, n)| format!("{n} {k}")).collect::<Vec<_>>().join(", ");
-        let backstop = if armed { "armed" } else { "disarmed (no killable shell task; resolves on its completion turn)" };
+        let backstop = if armed { "armed" } else { "disarmed (no shell or monitor task; resolves on its own next turn)" };
         return Classification::waiting(
             armed,
             format!("turn ended with background work still in flight ({breakdown}) → waiting; backstop {backstop}"),
@@ -576,46 +627,41 @@ fn classify_detailed(
             Some(Classification::new(status, None, format!("SessionStart source={source:?} → {why}")))
         }
         "Notification" => {
-            let notif_type = payload
-                .get("notification_type")
-                .and_then(|v| v.as_str())
-                .unwrap_or("");
-            let message = payload.get("message").and_then(|v| v.as_str()).unwrap_or("");
-
-            // An empty notification says nothing about the session, so it moves
-            // nothing — the same answer its `idle_prompt` and `permission_prompt`
-            // neighbours give. It used to answer `Idle`, which was harmless while
-            // `Idle` was the evidence-free sink and is a false claim now that it
-            // means "nothing to come back to".
-            if notif_type.is_empty() && message.trim().is_empty() {
-                return None;
-            }
-            // `idle_prompt` (Claude sitting at the idle input prompt ~60s after a
-            // turn) is ignored: `Stop` already settled the row authoritatively
-            // from its payload, so re-deriving the verdict from the transcript
-            // here is pure redundancy — and `idle_prompt` is a flaky fixed timer
-            // we can't lean on (often doesn't fire, never for `AskUserQuestion`).
-            // A blanket settle is also wrong: a pending plain-text question sits
-            // at the same idle prompt and must stay `Blocked`.
-            if notif_type == "idle_prompt" {
-                return None;
-            }
-            // `permission_prompt` is superseded by `PermissionRequest`, which
-            // always precedes it by at least 5.4s and names the tool. It carries
-            // no `agent_id` even when a subagent's dialog raised it, so applying
-            // it would relabel the row and could bring back a BLOCK a subagent
-            // prompt had already released.
-            if notif_type == "permission_prompt" {
-                return None;
-            }
-            let label = notification_label(notif_type, message);
-            let cleaned = clean_prompt(&label);
-            if cleaned.is_empty() {
-                Some(Classification::new(Status::Blocked, None, format!("notification [{notif_type}] blocked on user")))
-            } else {
-                // chars — not bytes — so multi-byte glyphs don't split mid-codepoint
-                let truncated: String = cleaned.chars().take(60).collect();
-                Some(Classification::new(Status::Blocked, Some(truncated), format!("notification [{notif_type}] blocked on user")))
+            // Most notification types say nothing about the session the row
+            // shows, so only the three that do move it, and every other type,
+            // one Claude Code adds later included, is ignored. A notification
+            // that set BLOCK by default once turned every sign-in
+            // (`auth_success`, 100 times by 2026-12-15) into a row waiting on
+            // the user. The ones ignored here for a stated reason:
+            // `permission_prompt` and the two `elicitation_*_dialog` types echo
+            // a `PermissionRequest` or `Elicitation` that already marked the
+            // row, carry no `agent_id` even for a subagent's dialog, and could
+            // bring back a BLOCK its release had cleared; `idle_prompt` repeats
+            // what `Stop` settled; `agent_needs_input` and `agent_completed`
+            // report on a *background* session from the terminal showing the
+            // agent view, so they would land on the wrong row.
+            let notif_type = payload.get("notification_type").and_then(|v| v.as_str()).unwrap_or("");
+            match notif_type {
+                // A usage limit reset while the machine slept: Claude Code waits
+                // for Enter rather than continuing on its own.
+                "quota_auto_resume_stale" => Some(Classification::new(
+                    Status::Blocked,
+                    Some("usage limit reset; press Enter to continue".into()),
+                    "notification [quota_auto_resume_stale]: the usage limit reset during sleep and the task waits for Enter",
+                )),
+                // The task a usage limit paused has continued on its own.
+                "quota_auto_resume_fired" => Some(Classification::new(
+                    Status::Working,
+                    None,
+                    "notification [quota_auto_resume_fired]: the task a usage limit paused continued",
+                )),
+                // The wait for the limit ended without continuing the task.
+                "quota_auto_resume_disabled" => Some(Classification::new(
+                    Status::Error,
+                    Some("usage limit; not continued".into()),
+                    "notification [quota_auto_resume_disabled]: the wait for the usage limit ended without continuing the task",
+                )),
+                _ => None,
             }
         }
         "StopFailure" => {
@@ -680,13 +726,6 @@ fn classify_detailed(
             Some(Classification::new(Status::Working, None, "user answered the MCP elicitation; resuming"))
         }
         _ => None,
-    }
-}
-
-fn notification_label(notif_type: &str, message: &str) -> String {
-    match notif_type {
-        "plan_approval" => "plan approval".into(),
-        _ => message.to_string(),
     }
 }
 
@@ -1495,6 +1534,27 @@ mod tests {
         }
     }
 
+    #[test]
+    fn a_monitor_arms_the_backstop_like_a_shell() {
+        // A Monitor was reported as `shell` until Claude Code 2.1.329, and the
+        // user can stop it from the task list just as silently.
+        let p = json!({"background_tasks": [{"type": "monitor", "status": "running", "command": "tail -f log"}]});
+        let c = classify_stop(&p, NO_RULES, "<!-- {nonce} -->");
+        assert_eq!(c.status, Status::Waiting);
+        assert!(c.waiting_backstop_armed);
+    }
+
+    #[test]
+    fn a_pending_wakeup_waits_with_the_backstop_disarmed() {
+        let p = json!({"background_tasks": [], "session_crons": [{"id": "c1", "schedule": "*/30 * * * *", "recurring": true, "prompt": "/loop check"}]});
+        let c = classify_stop(&p, NO_RULES, "<!-- {nonce} -->");
+        assert_eq!(c.status, Status::Waiting);
+        assert!(!c.waiting_backstop_armed, "a wakeup starts its own turn");
+        assert!(c.reason.contains("1 cron"), "{}", c.reason);
+        let empty = json!({"background_tasks": [], "session_crons": []});
+        assert_eq!(classify_stop(&empty, NO_RULES, "<!-- {nonce} -->").status, Status::Done);
+    }
+
     // ----- classify: Notification -----
 
     #[test]
@@ -1512,10 +1572,20 @@ mod tests {
     }
 
     #[test]
-    fn notification_plan_approval_fixed_label() {
-        let p = json!({"notification_type": "plan_approval", "message": "ignored"});
-        let (_, label) = classify("Notification", &p, NO_RULES).unwrap();
-        assert_eq!(label.as_deref(), Some("plan approval"));
+    fn notifications_that_report_nothing_about_the_row_are_ignored() {
+        // A sign-in once marked the row BLOCK through the old default.
+        for t in ["auth_success", "auth_storage_failure", "elicitation_dialog", "elicitation_url_dialog", "elicitation_complete", "elicitation_response", "agent_needs_input", "agent_completed", "plugin_notification", "a_type_added_later", ""] {
+            let p = json!({"notification_type": t, "message": "Claude needs your attention"});
+            assert!(classify("Notification", &p, NO_RULES).is_none(), "{t} must move nothing");
+        }
+    }
+
+    #[test]
+    fn usage_limit_notifications_move_the_row() {
+        let classify_type = |t: &str| classify("Notification", &json!({"notification_type": t, "message": "m"}), NO_RULES).unwrap();
+        assert_eq!(classify_type("quota_auto_resume_stale").0, Status::Blocked);
+        assert_eq!(classify_type("quota_auto_resume_fired"), (Status::Working, None));
+        assert_eq!(classify_type("quota_auto_resume_disabled").0, Status::Error);
     }
 
     #[test]
@@ -1524,28 +1594,6 @@ mod tests {
         // so the redundant (and flaky) transcript re-scan was removed.
         let p = json!({"notification_type": "idle_prompt"});
         assert!(classify("Notification", &p, NO_RULES).is_none());
-    }
-
-    #[test]
-    fn notification_without_type_but_with_message_is_blocked() {
-        let p = json!({"message": "Claude needs your attention"});
-        let (status, label) = classify("Notification", &p, NO_RULES).unwrap();
-        assert_eq!(status, Status::Blocked);
-        assert_eq!(label.as_deref(), Some("Claude needs your attention"));
-    }
-
-    #[test]
-    fn notification_label_truncates_to_60_chars() {
-        let p = json!({"notification_type": "attention", "message": "y".repeat(200)});
-        let (_, label) = classify("Notification", &p, NO_RULES).unwrap();
-        assert_eq!(label.unwrap().chars().count(), 60);
-    }
-
-    #[test]
-    fn notification_message_strips_terminal_chrome() {
-        let p = json!({"message": "⎿  Error: pattern blocked"});
-        let (_, label) = classify("Notification", &p, NO_RULES).unwrap();
-        assert_eq!(label.as_deref(), Some("Error: pattern blocked"));
     }
 
     // ----- classify: PreToolUse -----
@@ -2444,6 +2492,43 @@ mod tests {
         }
         let p = json!({ "cwd": "d:/projects/demo" });
         assert!(matches!(dispatch("PostModelSwitch", &p, &cfg), AdapterOutput::Ignore), "a switch naming no model records nothing");
+    }
+
+    #[test]
+    fn dispatch_interrupt_names_its_row_source_and_reason() {
+        let cfg = cfg_with(Some("d:/projects"), &[]);
+        let p = json!({ "cwd": "d:/projects/demo", "hook_event_name": "Interrupt", "source": "user", "reason": "stop", "via": "terminal" });
+        match dispatch("Interrupt", &p, &cfg) {
+            AdapterOutput::Interrupted { id, source, reason } => assert_eq!((id.as_str(), source.as_str(), reason.as_str()), ("demo", "user", "stop")),
+            _ => panic!("expected Interrupted"),
+        }
+    }
+
+    #[test]
+    fn dispatch_stop_carries_its_model_and_window() {
+        let cfg = cfg_with(Some("d:/projects"), &[]);
+        let set = |p: Value| match dispatch("Stop", &p, &cfg) {
+            AdapterOutput::Set { input, .. } => input,
+            _ => panic!("expected Set"),
+        };
+        // The shape of a real Claude Code 2.1.353 `Stop`.
+        let input = set(json!({ "cwd": "d:/projects/demo", "model": "claude-haiku-5-5", "context_window": {"context_window_size": 1_000_000}, "background_tasks": [], "session_crons": [] }));
+        assert_eq!(input.model.as_deref(), Some("claude-haiku-5-5"));
+        assert_eq!(input.reported_window, Some(ReportedWindow { model: "claude-haiku-5-5".into(), tokens: 1_000_000 }));
+        // A `Stop` from before 2.1.345 carries neither.
+        let input = set(json!({ "cwd": "d:/projects/demo" }));
+        assert_eq!((input.model, input.reported_window), (None, None));
+    }
+
+    #[test]
+    fn dispatch_resumed_session_start_carries_its_context_tokens() {
+        let cfg = cfg_with(Some("d:/projects"), &[]);
+        let tokens = |p: Value| match dispatch("SessionStart", &p, &cfg) {
+            AdapterOutput::Set { input, .. } => input.input_tokens,
+            _ => panic!("expected Set"),
+        };
+        assert_eq!(tokens(json!({ "cwd": "d:/projects/demo", "source": "resume", "context_tokens": 61_904 })), Some(61_904));
+        assert_eq!(tokens(json!({ "cwd": "d:/projects/demo", "source": "startup", "context_tokens": 61_904 })), None);
     }
 
     #[test]

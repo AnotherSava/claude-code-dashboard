@@ -64,6 +64,7 @@ For reference, the copied snippet has this shape (your copy substitutes the real
     "Notification":        [{"hooks": [{"type": "command", "command": "python3 \"<app-data>/claude_hook.py\""}]}],
     "Stop":                [{"hooks": [{"type": "command", "command": "python3 \"<app-data>/claude_hook.py\""}]}],
     "StopFailure":         [{"hooks": [{"type": "command", "command": "python3 \"<app-data>/claude_hook.py\""}]}],
+    "Interrupt":           [{"hooks": [{"type": "command", "command": "python3 \"<app-data>/claude_hook.py\""}]}],
     "PermissionRequest":   [{"hooks": [{"type": "command", "command": "python3 \"<app-data>/claude_hook.py\""}]}],
     "Elicitation":         [{"hooks": [{"type": "command", "command": "python3 \"<app-data>/claude_hook.py\""}]}],
     "ElicitationResult":   [{"hooks": [{"type": "command", "command": "python3 \"<app-data>/claude_hook.py\""}]}],

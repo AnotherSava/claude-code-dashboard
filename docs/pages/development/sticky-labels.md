@@ -41,7 +41,7 @@ The state layer (`src-tauri/src/state.rs::apply_set` via `src-tauri/src/label_po
 The third row is the **task boundary**: a transition into `working` from any status *except* `blocked` counts as a new task, unless the prompt names no task: a continuation prompt, a prompt Claude Code submitted on its own account, or one of the messages from other agents described after these cases.
 
 - `done` / `idle` / `waiting` → `working` is the natural case: the last turn ended, the row is clean after a `/clear` or a fresh start, or background work was still finishing — and the user is starting something new either way.
-- `working` → `working` covers the **cancellation case**: the user hit `Esc` mid-task and submitted a fresh prompt before the agent could emit a `Stop`. Without this rule the row would still display the cancelled prompt, which is misleading.
+- `working` → `working` covers the **cancellation case** the `Interrupt` hook does not settle: a turn cancelled with `detect_cancelled_turns` off, or one ended by queued messages sent with Ctrl+Enter, leaves the row `working` when the fresh prompt arrives. Without this rule the row would still display the cancelled prompt, which is misleading.
 - `blocked` → `working` is **never** a boundary, whatever the prompt. It's the canonical approval cycle (agent asks → user answers → agent resumes), so typing `y` doesn't clobber the original prompt.
 
 If the new event has `label: None` on a task boundary, the prior `original_prompt` survives unchanged.
@@ -56,7 +56,7 @@ When a session is re-created from `prompt_history.json` — after an app restart
 
 ### Cancelled turns revert to the prior status
 
-A turn cancelled with Esc fires no lifecycle hook. The transcript watcher (the `[Request interrupted by user]` marker) calls `state::revert_cancelled_turn`, which settles the row back to `AgentSession::status_before_working` — the status captured on the last non-`working` → `working` transition, and `done` for a first turn that had no earlier status to go back to. The cancelled prompt produced nothing, so the row should look as if it never landed: a reply aborted mid-question reverts to `Blocked`, and the user's real answer is then a `blocked → working` approval-cycle reply (no task boundary), so `original_prompt` survives. Gated by `detect_cancelled_turns`.
+A turn cancelled with Esc fires no `Stop`. Claude Code's `Interrupt` hook calls `state::revert_cancelled_turn`, which settles the row back to `AgentSession::status_before_working` — the status captured on the last non-`working` → `working` transition, and `done` for a first turn that had no earlier status to go back to. The cancelled prompt produced nothing, so the row should look as if it never landed: a reply aborted mid-question reverts to `Blocked`, and the user's real answer is then a `blocked → working` approval-cycle reply (no task boundary), so `original_prompt` survives. Gated by `detect_cancelled_turns`.
 
 ### Continuation prompts
 

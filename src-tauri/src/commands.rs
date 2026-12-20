@@ -162,12 +162,14 @@ pub(crate) fn display_snapshot_versioned(app: &AppHandle) -> (u64, Vec<AgentSess
     } else {
         forget_read(&mut sessions);
     }
+    let cfg = app.try_state::<ConfigState>().map(|c| c.snapshot());
     for s in sessions.iter_mut() {
         s.row_line = s.row_line();
         s.task_lines = s.task_lines();
         s.shown_name = s.shown_name().to_owned();
+        s.context_window = cfg.as_ref().and_then(|cfg| crate::notifications::session_window(s, &cfg.context_window_tokens));
     }
-    if let Some(cfg) = app.try_state::<ConfigState>().map(|c| c.snapshot()) {
+    if let Some(cfg) = cfg {
         sort_rows(&mut sessions, cfg.session_sort, cfg.group_by_host);
     }
     (seq, sessions)

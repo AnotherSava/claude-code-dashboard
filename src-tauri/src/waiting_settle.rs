@@ -2,19 +2,21 @@
 //! configured grace window without any status change.
 //!
 //! `Waiting` ("looks done but isn't") is entered at `Stop` from the hook's
-//! `background_tasks` and is normally left when the background work finishes and
-//! the follow-up turn's `Stop` settles the row. But a background *shell* task
-//! the user *kills* — e.g. a dev server via the Claude UI (down-arrow → x) —
-//! ends silently: it fires no hook and writes nothing to the JSONL transcript,
-//! so nothing ever clears the row and it sits in WAIT until the user's next
-//! prompt. This tick is the backstop that settles it to `Done`.
+//! `background_tasks` or `session_crons` (a pending wakeup) and is normally left
+//! when the background work finishes and the follow-up turn's `Stop` settles the
+//! row. But a background *shell* task or monitor the user *kills* — e.g. a dev
+//! server via the Claude UI (down-arrow → x) — ends silently: it fires no hook
+//! and writes nothing to the JSONL transcript, so nothing ever clears the row
+//! and it sits in WAIT until the user's next prompt. This tick is the backstop
+//! that settles it to `Done`.
 //!
 //! The backstop only covers WAITs the adapter flagged `waiting_backstop_armed`
-//! (a `shell` task is in flight — see `adapters::claude::classify_stop`). A
-//! *subagent-only* WAIT is deliberately excluded: a background subagent always
-//! resolves with a completion turn, so time-settling one that's still running
-//! would falsely mark a live subagent `Done`. So there is no time window that
-//! can end a subagent-held WAIT — only its own completion turn does.
+//! (a `shell` task or a `monitor` is in flight, `SILENTLY_ENDING_TASKS` — see
+//! `adapters::claude::classify_stop`). A WAIT held only by other work — a
+//! subagent, a pending wakeup — is deliberately excluded: each resolves with a
+//! turn of its own, so time-settling one that's still running would falsely
+//! mark it `Done`. So there is no time window that can end such a WAIT — only
+//! its own turn does.
 //!
 //! For an armed WAIT it's pure time-in-state. `state_entered_at` is reset by any
 //! real status change (a completion's follow-up turn promotes WAIT→Working, a
@@ -46,9 +48,9 @@ const POLL: Duration = Duration::from_secs(30);
 
 /// True when a row has sat in `Waiting` (unchanged) for at least `window_ms`
 /// *and* the WAIT is backstop-armed — held by a silently-killable `shell`
-/// background task. A subagent-only WAIT (`backstop_armed == false`) is never
-/// time-settled: a background subagent always resolves with a completion turn,
-/// so settling one that's still running would falsely mark it Done.
+/// task or `monitor`. Any other WAIT (`backstop_armed == false`) is never
+/// time-settled: a subagent or a pending wakeup resolves with a turn of its
+/// own, so settling one that's still running would falsely mark it Done.
 /// Pure for testing; `window_ms == 0` disables (matches a `None` config).
 fn should_settle(status: Status, backstop_armed: bool, state_entered_at: i64, now_ms: i64, window_ms: u64) -> bool {
     window_ms > 0

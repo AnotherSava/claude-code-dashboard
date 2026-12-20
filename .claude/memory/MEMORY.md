@@ -37,8 +37,8 @@
 - [Dev build alongside the installed app](debug_dev_build_alongside_installed.md) — quit the installed one first: shared app data, 9077/9078, and the dev instance blanks live tab titles; kill by pid, cargo's argv is relative
 - [Auto-resize scrollbar instrumented](auto_resize_scrollbar_instrumented.md) — intermittent mixed-DPI scrollbar; window was actually fine (probe artifact); os_dpi+actual_client_h added to apply log + dedup trace 2026-07-24; periodic-backstop+visibility/focus re-measure fix DESIGNED but DEFERRED until a real drift is captured
 - [Instrument-first for fragile bugs](feedback_instrument_first_fragile.md) — unreproducible bug + subsystem with reverted-fix history → land ground-truth logging to capture a repro before shipping any fix; don't ship speculative
-- [Terminal screen isn't a state signal](terminal_promote_to_working_unsafe.md) — both promote (strands rows) & demote (idle_probe, false-reverts slow silent turns) tried & removed; use hooks/markers
-- [idle_probe retired](idle_probe_screen_criteria_tui_sensitive.md) — screen-scrape removed 2026-07-01; instant Esc-cancels DO write the interrupt marker (verified), so the marker path is authoritative
+- [Terminal screen isn't a state signal](terminal_promote_to_working_unsafe.md) — both promote (strands rows) & demote (idle_probe, false-reverts slow silent turns) tried & removed; use hooks
+- [idle_probe retired](idle_probe_screen_criteria_tui_sensitive.md) — screen-scrape removed 2026-07-01; instant Esc-cancels DO write the interrupt marker (verified); the Interrupt hook is now the cancel signal
 - [Diagnose state via widget.jsonl](debug_state_transitions_via_widget_jsonl.md) — run /investigate <agent> to reconstruct state + decision chain; or grep the "decision"-tagged lines; don't theorize
 - [Tray badge deferred work](tray_badge_deferred.md) — macOS contrast on number modes + live DPI re-render not done; config.tray_badge set in config/local.json
 - [Startup session restore](startup_session_restore.md) — rejected 2026-06-21, built 2026-09-02 (`session_restore.rs`); registry vouches liveness, tab title status, alive stamp a missed start; bar for more sources
@@ -51,7 +51,7 @@
 - [Doppler secret storage](doppler_secret_storage.md) — Windows deploy-tauri.sh renders local.template.json from Doppler local/dev_claude-code-dashboard; the Mac copies plaintext local.json
 - [Usage endpoint weekly resets](usage_endpoint_weekly_resets.md) — usage API has at times reported resets_at null for 7d (often 5h too) after a 7d reset, none since 2026-09-07 (null resets_at is the transient); separately, a 7d drop to ~0 mid-window is a real reset and mostly follows no 5h cap
 - [Usage endpoint drops the 5h bucket](usage_endpoint_no_five_hour_bucket.md) — no 5h limit = five_hour absent; a 0/null bucket is a reset transient; detection and reset tracker rely on it
-- [Context-% features need watcher-resolved tokens](context_percent_tokens_watcher_only.md) — input_tokens is watcher-only (None post-restart, can't be faked via hooks); config reload doesn't re-sync terminal titles
+- [Context-% features need watcher-resolved tokens](context_percent_tokens_watcher_only.md) — input_tokens comes from the watcher or a resumed SessionStart's context_tokens; None post-restart until then
 - [Background-task kill is silent](background-task-kill-is-silent.md) — a user-killed bg task (dev server) fires no hook and writes nothing to the transcript; WAIT can't self-clear → waiting_settle backstop
 - [Measure background-task duration](measure-background-task-duration.md) — task-notification ts is flush-time not completion; use the output-file mtime; finite shell tasks + subagents cap ~9 min
 - [Context-window map needs generation updates](context_window_map_needs_generation_updates.md) — Claude 5 gen (opus/sonnet/fable) defaults to 1M, not a beta opt-in like 4.x; add specific keys, don't broaden prefixes

@@ -50,6 +50,7 @@ pub fn build_settings_snippet(hook_path_for_command: &str) -> String {
     "Notification":        [{{"hooks": [{{"type": "command", "command": "{cmd}"}}]}}],
     "Stop":                [{{"hooks": [{{"type": "command", "command": "{cmd}"}}]}}],
     "StopFailure":         [{{"hooks": [{{"type": "command", "command": "{cmd}"}}]}}],
+    "Interrupt":           [{{"hooks": [{{"type": "command", "command": "{cmd}"}}]}}],
     "PermissionRequest":   [{{"hooks": [{{"type": "command", "command": "{cmd}"}}]}}],
     "Elicitation":         [{{"hooks": [{{"type": "command", "command": "{cmd}"}}]}}],
     "ElicitationResult":   [{{"hooks": [{{"type": "command", "command": "{cmd}"}}]}}],

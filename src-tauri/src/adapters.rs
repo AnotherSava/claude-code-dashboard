@@ -51,6 +51,10 @@ pub enum AdapterOutput {
     /// The session switched model (`PostModelSwitch`): record it on row `id`
     /// without touching its status.
     ModelSwitched { id: String, model: String },
+    /// A turn was interrupted (`Interrupt`): Esc or Ctrl+C, a denial ending the
+    /// turn, a rewind, or another session or the system stopping it. `source`
+    /// and `reason` are Claude Code's own words, carried for the decision log.
+    Interrupted { id: String, source: String, reason: String },
     /// Remove a session.
     Clear { id: String },
     /// Mark a context boundary in the session's dialog (a history separator)

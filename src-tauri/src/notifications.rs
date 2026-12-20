@@ -114,8 +114,7 @@ pub fn build_message_text(session: &AgentSession, device: &str) -> String {
 
 /// Resolve a model's context window: exact key first, then the longest key
 /// that is a prefix of the model name — so "claude-opus" covers every future
-/// opus release without a config update. Mirrored by the frontend `windowFor`
-/// in types.ts; keep the two in sync.
+/// opus release without a config update.
 pub fn window_for(model: &str, window_tokens: &HashMap<String, u64>) -> Option<u64> {
     if let Some(max) = window_tokens.get(model).copied().filter(|m| *m > 0) {
         return Some(max);
@@ -123,12 +122,24 @@ pub fn window_for(model: &str, window_tokens: &HashMap<String, u64>) -> Option<u
     window_tokens.iter().filter(|(k, v)| model.starts_with(k.as_str()) && **v > 0).max_by_key(|(k, _)| k.len()).map(|(_, v)| *v)
 }
 
-/// A session's context usage as a percent of its model's window, mirroring
-/// the frontend's `tokenColor` math. `None` when the session has no token
-/// count, no model, or no configured window for that model.
+/// A session's context window: the one its own `Stop` reported for the model it
+/// runs now, else the configured one for that model. The widget reads it off
+/// `AgentSession::context_window`, which `commands::display_snapshot` stamps
+/// from here.
+pub fn session_window(session: &AgentSession, window_tokens: &HashMap<String, u64>) -> Option<u64> {
+    let model = session.model.as_deref()?;
+    match &session.reported_window {
+        Some(w) if w.model == model && w.tokens > 0 => Some(w.tokens),
+        _ => window_for(model, window_tokens),
+    }
+}
+
+/// A session's context usage as a percent of its window, mirroring the
+/// frontend's `tokenColor` math. `None` when the session has no token count,
+/// no model, or no known window for that model.
 pub fn context_percent(session: &AgentSession, window_tokens: &HashMap<String, u64>) -> Option<f32> {
     let tokens = session.input_tokens?;
-    let max = window_for(session.model.as_ref()?, window_tokens)?;
+    let max = session_window(session, window_tokens)?;
     Some(tokens as f32 / max as f32 * 100.0)
 }
 
@@ -141,7 +152,7 @@ fn tokens_k(n: u64) -> String {
 pub fn build_context_message(session: &AgentSession, device: &str, window_tokens: &HashMap<String, u64>) -> Option<String> {
     let pct = context_percent(session, window_tokens)?;
     let tokens = session.input_tokens?;
-    let max = window_for(session.model.as_ref()?, window_tokens)?;
+    let max = session_window(session, window_tokens)?;
     Some(format!("{} context {}% ({}/{})", session_tag(session, device), pct.round() as u32, tokens_k(tokens), tokens_k(max)))
 }
 
@@ -1251,6 +1262,7 @@ mod tests {
             source: "test".to_string(),
             model: None,
             input_tokens: None,
+            reported_window: None,
             updated: state_entered_at,
             state_entered_at,
             working_accumulated_ms: 0,
@@ -1272,6 +1284,7 @@ mod tests {
             name_shared_by: None,
             controlled: false,
             row_line: None,
+            context_window: None,
             task_lines: Vec::new(),
             dialog_rev: 0,
             shown_name: String::new(),
@@ -1908,6 +1921,16 @@ mod tests {
 
     fn windows() -> HashMap<String, u64> {
         [("m".to_string(), 200_000u64)].into_iter().collect()
+    }
+
+    #[test]
+    fn a_reported_window_outranks_the_configured_one_for_its_model_only() {
+        let mut s = ctx_session("s", "m", 100_000);
+        s.reported_window = Some(crate::state::ReportedWindow { model: "m".into(), tokens: 1_000_000 });
+        assert_eq!(context_percent(&s, &windows()), Some(10.0));
+        // After a switch the reported window is another model's.
+        s.model = Some("m-2".into());
+        assert_eq!(session_window(&s, &windows()), Some(200_000), "falls back to the configured prefix match");
     }
 
     #[test]

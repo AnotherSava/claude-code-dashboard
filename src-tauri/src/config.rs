@@ -147,11 +147,9 @@ pub struct Config {
     /// "everything".
     pub intensity_min_week_tokens: Option<f64>,
     /// Revert a `Working` row to its pre-prompt status when its turn was
-    /// cancelled with Esc — which emits no lifecycle hook. Gated by this flag,
-    /// `log_watcher` detects the cancel from the "[Request interrupted by user]"
-    /// transcript marker (cross-platform), which Claude Code writes even for an
-    /// instant cancel with no output. Off keeps the row `Working` until the next
-    /// prompt.
+    /// interrupted (Esc, Ctrl+C, a denial ending the turn, a rewind), which
+    /// fires no `Stop`. Claude Code's `Interrupt` hook reports it. Off keeps the
+    /// row `Working` until the next prompt.
     pub detect_cancelled_turns: bool,
     /// Remove a session's row once the last Claude process in it has exited
     /// without a `SessionEnd` — which Claude Code fails to deliver on `exit` /
@@ -219,14 +217,15 @@ pub struct Config {
     pub restore_sessions: bool,
     /// Grace window (ms) after which a `Waiting` row that hasn't changed status
     /// is settled to `Done`. `Waiting` ("looks done but isn't") is entered at
-    /// `Stop` from the hook's `background_tasks` and normally left when the
-    /// background work finishes and the follow-up turn settles the row — but a
-    /// background task the user *kills* (e.g. a dev server via the Claude UI)
-    /// ends silently (no hook, nothing in the transcript), so nothing clears the
-    /// row and it sits in WAIT until the next prompt. Read by `waiting_settle`,
-    /// the backstop that settles it. It's pure time-in-state, so legitimate
-    /// background work — which self-resolves well within the window (finite
-    /// shell tasks and subagents both cap ~9 min in practice) — is never reached;
+    /// `Stop` from the hook's `background_tasks` or `session_crons` and normally
+    /// left when the background work finishes and the follow-up turn settles the
+    /// row — but a background task the user *kills* (e.g. a dev server via the
+    /// Claude UI) ends silently (no hook, nothing in the transcript), so nothing
+    /// clears the row and it sits in WAIT until the next prompt. Read by
+    /// `waiting_settle`, the backstop that settles it. It's pure time-in-state,
+    /// so legitimate background work — which self-resolves well within the
+    /// window (finite shell tasks and subagents both cap ~9 min in practice) —
+    /// is never reached;
     /// only a stuck, killed-task WAIT ages past it. `None`/`0` disables.
     pub waiting_settle_ms: Option<u64>,
     /// How long (ms) a local session may sit in `Idle` — CLEAN, nothing left to

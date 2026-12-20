@@ -2095,7 +2095,7 @@ fn apply_event_in(app: &AppHandle, req: &EventRequest, placed: Option<String>) -
                 registry.forget(session_id);
             }
         }
-        AdapterOutput::Boundary { id } | AdapterOutput::SubagentStopped { id, .. } | AdapterOutput::ModelSwitched { id, .. } => *id = pick_row(pid_row.as_deref(), anchored, id),
+        AdapterOutput::Boundary { id } | AdapterOutput::SubagentStopped { id, .. } | AdapterOutput::ModelSwitched { id, .. } | AdapterOutput::Interrupted { id, .. } => *id = pick_row(pid_row.as_deref(), anchored, id),
         AdapterOutput::Ignore => {}
     }
     let anchor = |row: &str| {
@@ -2110,12 +2110,23 @@ fn apply_event_in(app: &AppHandle, req: &EventRequest, placed: Option<String>) -
     // `EventFacts`).
     let images = (req.event == "SessionStart").then(crate::liveness::process_images).flatten();
     let still_running = |pid: u32| images.as_ref().is_none_or(|images| crate::liveness::is_live_claude(images, pid));
+    // The admission the `Boundary`, `ModelSwitched` and `Interrupted` arms
+    // share, which hand `admit` no `source` and no transcript path. Answers
+    // whether the sender drives the row; on `false` each arm logs its own
+    // `member_event` and applies nothing.
+    let admit_event = |id: &str| -> Result<bool, String> {
+        let facts = EventFacts { event: &req.event, source: None, pid: req.agent_pid, session_id, transcript_path: None, still_running: &still_running };
+        let adm = members.admit(id, &facts, now_ms())?;
+        anchor(id);
+        membership::log_admission(id, &req.event, session_id, &adm);
+        Ok(adm.drives_row)
+    };
 
     // Held to the end of the handler, so this event's writes across every
     // per-row store land as a unit — see `RowLocks` for the `/clear` race.
     let row_id = match &output {
         AdapterOutput::Set { input, .. } => Some(input.id.as_str()),
-        AdapterOutput::Clear { id } | AdapterOutput::Boundary { id } | AdapterOutput::SubagentStopped { id, .. } | AdapterOutput::ModelSwitched { id, .. } => Some(id.as_str()),
+        AdapterOutput::Clear { id } | AdapterOutput::Boundary { id } | AdapterOutput::SubagentStopped { id, .. } | AdapterOutput::ModelSwitched { id, .. } | AdapterOutput::Interrupted { id, .. } => Some(id.as_str()),
         AdapterOutput::Ignore => None,
     };
     let row_lock = match (row_id, app.try_state::<crate::commands::RowLocks>()) {
@@ -2477,11 +2488,7 @@ fn apply_event_in(app: &AppHandle, req: &EventRequest, placed: Option<String>) -
             }
         }
         AdapterOutput::Boundary { id } => {
-            let facts = EventFacts { event: &req.event, source: None, pid: req.agent_pid, session_id, transcript_path: None, still_running: &still_running };
-            let adm = members.admit(&id, &facts, now_ms())?;
-            anchor(&id);
-            membership::log_admission(&id, &req.event, session_id, &adm);
-            if !adm.drives_row {
+            if !admit_event(&id)? {
                 tracing::debug!(client = %req.client, event = %req.event, chat_id = %id, decision = "member_event", reason = "a compaction in a session that does not drive this row; no separator", "event -> member");
                 return Ok((StatusCode::OK, Json(resp)).into_response());
             }
@@ -2503,11 +2510,7 @@ fn apply_event_in(app: &AppHandle, req: &EventRequest, placed: Option<String>) -
             }
         }
         AdapterOutput::ModelSwitched { id, model } => {
-            let facts = EventFacts { event: &req.event, source: None, pid: req.agent_pid, session_id, transcript_path: None, still_running: &still_running };
-            let adm = members.admit(&id, &facts, now_ms())?;
-            anchor(&id);
-            membership::log_admission(&id, &req.event, session_id, &adm);
-            if !adm.drives_row {
+            if !admit_event(&id)? {
                 tracing::debug!(client = %req.client, event = %req.event, chat_id = %id, decision = "member_event", model = %model, reason = "a model switch in a session that does not drive this row; not recorded", "event -> member");
                 return Ok((StatusCode::OK, Json(resp)).into_response());
             }
@@ -2515,6 +2518,23 @@ fn apply_event_in(app: &AppHandle, req: &EventRequest, placed: Option<String>) -
             tracing::info!(chat_id = %id, decision = "model_switch", model = %model, changed, "the session switched model");
             if changed {
                 emit_sessions_updated(app);
+            }
+        }
+        AdapterOutput::Interrupted { id, source, reason } => {
+            if !admit_event(&id)? {
+                tracing::debug!(client = %req.client, event = %req.event, chat_id = %id, decision = "member_event", source = %source, interrupt = %reason, reason = "an interrupted turn in a session that does not drive this row; not applied", "event -> member");
+                return Ok((StatusCode::OK, Json(resp)).into_response());
+            }
+            let detect = app.try_state::<ConfigState>().map(|c| c.snapshot().detect_cancelled_turns).unwrap_or(true);
+            let reverted = if detect { state.revert_cancelled_turn(&id, now_ms()) } else { None };
+            match reverted {
+                Some((status, gated)) => {
+                    tracing::debug!(chat_id = %id, decision = "revert_cancelled", status = ?status, gated, source = %source, interrupt = %reason, reason = "the turn was interrupted; reverted to the status before it", "decision");
+                    emit_sessions_updated(app);
+                }
+                // Untagged: it moves nothing. A row already settled, or
+                // `detect_cancelled_turns` off.
+                None => tracing::debug!(chat_id = %id, detect, source = %source, interrupt = %reason, "interrupt received; nothing to revert"),
             }
         }
         AdapterOutput::Ignore => {
@@ -2544,6 +2564,7 @@ mod tests {
             source: "claude".into(),
             model: None,
             input_tokens: None,
+            reported_window: None,
             updated: 0,
             state_entered_at,
             working_accumulated_ms: 0,
@@ -2565,6 +2586,7 @@ mod tests {
             name_shared_by: None,
             controlled: false,
             row_line: None,
+            context_window: None,
             task_lines: Vec::new(),
             dialog_rev: 0,
             shown_name: String::new(),
@@ -3118,6 +3140,7 @@ mod tests {
             source: None,
             model: None,
             input_tokens: None,
+            reported_window: None,
             dialog_entry: None,
             waiting_backstop_armed: false,
             turn_begun_by: Some(if relay { crate::state::TurnOrigin::Peer } else { crate::state::TurnOrigin::Person }),
@@ -3161,6 +3184,7 @@ mod tests {
             source: None,
             model: None,
             input_tokens: None,
+            reported_window: None,
             dialog_entry: None,
             waiting_backstop_armed: false,
             turn_begun_by: origin,
@@ -3276,6 +3300,7 @@ mod tests {
             source: None,
             model: None,
             input_tokens: None,
+            reported_window: None,
             dialog_entry: None,
             waiting_backstop_armed: false,
             turn_begun_by: None,
@@ -3340,6 +3365,7 @@ mod tests {
             source: None,
             model: None,
             input_tokens: None,
+            reported_window: None,
             dialog_entry: None,
             waiting_backstop_armed: false,
             turn_begun_by: None,

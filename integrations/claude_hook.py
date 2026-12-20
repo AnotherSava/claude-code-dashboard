@@ -17,6 +17,7 @@ Install in `~/.claude/settings.json`:
         "Notification":        [{"hooks": [{"type": "command", "command": "python <repo>/integrations/claude_hook.py"}]}],
         "Stop":                [{"hooks": [{"type": "command", "command": "python <repo>/integrations/claude_hook.py"}]}],
         "StopFailure":         [{"hooks": [{"type": "command", "command": "python <repo>/integrations/claude_hook.py"}]}],
+        "Interrupt":           [{"hooks": [{"type": "command", "command": "python <repo>/integrations/claude_hook.py"}]}],
         "PermissionRequest":   [{"hooks": [{"type": "command", "command": "python <repo>/integrations/claude_hook.py"}]}],
         "Elicitation":         [{"hooks": [{"type": "command", "command": "python <repo>/integrations/claude_hook.py"}]}],
         "ElicitationResult":   [{"hooks": [{"type": "command", "command": "python <repo>/integrations/claude_hook.py"}]}],
@@ -28,6 +29,8 @@ Install in `~/.claude/settings.json`:
       }
     }
 
+`Interrupt` (a turn stopped by Esc, a denial or a rewind, which fires no
+`Stop` → back to the status before the turn; Claude Code 2.1.335 or later),
 `StopFailure` (turn ended on an API error → ERROR), `PermissionRequest` and
 `Elicitation` (blocked on the user → BLOCK), `ElicitationResult` (the user
 answered the MCP prompt → resume Working), and `PreCompact` (context

@@ -13,9 +13,9 @@ use tauri::{AppHandle, Manager};
 
 /// Claude Code writes this as a `user` transcript entry when a turn is
 /// cancelled with Esc (it has variants like "… for tool use", so we match the
-/// prefix). An Esc-cancel fires no lifecycle hook, so this marker is the only
-/// signal that the turn ended — `infer_state` flags it so the watcher can
-/// demote the row out of `Working` instead of re-reading it as user input.
+/// prefix). The `Interrupt` hook is what settles the row (`http_server`); the
+/// watcher only has to not read the marker as a prompt, which would promote the
+/// row it just settled back to `Working`.
 const INTERRUPT_MARKER_PREFIX: &str = "[Request interrupted by user";
 
 /// Block-level output of one inference pass over transcript lines. Fields are
@@ -26,9 +26,6 @@ pub struct InferredState {
     pub state: Option<Status>,
     pub model: Option<String>,
     pub input_tokens: Option<u64>,
-    /// The newest state-bearing entry is an Esc-cancel interrupt marker — the
-    /// turn ended with no hook. Drives the revert to the pre-prompt status.
-    pub ended: bool,
 }
 
 /// Walk JSONL lines newest-first and derive current state, last-known model,
@@ -117,13 +114,11 @@ pub fn infer_state(lines: &[&str]) -> Option<InferredState> {
             } else if entry.entry_type == "user" {
                 // An interrupt marker is the newest user entry only when the
                 // turn was just cancelled (a fresh prompt afterwards would be
-                // newer).
-                if content.iter().any(|b| {
+                // newer), and says nothing a watcher should act on.
+                if !content.iter().any(|b| {
                     b.block_type == "text"
                         && b.text.as_deref().map(|t| t.trim().starts_with(INTERRUPT_MARKER_PREFIX)).unwrap_or(false)
                 }) {
-                    result.ended = true;
-                } else {
                     result.state = Some(Status::Working);
                 }
             } else {
@@ -520,9 +515,6 @@ async fn drain(app: &AppHandle, chat_id: &str, path: &Path, state: &Arc<Mutex<Dr
     let text_entries = if initial_read {
         state.lock().unwrap().initial_read = false;
         update.state = None;
-        // A stale interrupt marker at the tail of a pre-existing transcript
-        // must not demote a session being restored on app start.
-        update.ended = false;
         initial_text_entries(&borrowed, graft)
     } else {
         extract_text_entries(&borrowed)
@@ -569,30 +561,6 @@ fn apply_and_emit(app: &AppHandle, chat_id: &str, update: &InferredState, text_e
             "decision"
         );
     }
-    // The turn was cancelled with Esc (no lifecycle hook). Settle the row back
-    // to its pre-prompt status — unless the user opted out. Gated here rather
-    // than in `infer_state` so detection stays pure and testable.
-    let reverted_to = if update.ended
-        && app
-            .try_state::<ConfigState>()
-            .map(|c| c.snapshot().detect_cancelled_turns)
-            .unwrap_or(true)
-    {
-        app_state.revert_cancelled_turn(chat_id, now)
-    } else {
-        None
-    };
-    if let Some((status, gated)) = reverted_to {
-        tracing::debug!(
-            chat_id,
-            decision = "revert_cancelled",
-            status = ?status,
-            gated,
-            reason = "turn cancelled with Esc (interrupt marker, no lifecycle hook); reverted to pre-prompt status",
-            "decision"
-        );
-    }
-    let demoted = reverted_to.is_some();
     // Store assistant text in the one form `stored_assistant_text` defines, so
     // the history window, notification reading-time text and synced dialog
     // deltas never show the adherence-canary marker, and a `Stop`'s
@@ -615,7 +583,7 @@ fn apply_and_emit(app: &AppHandle, chat_id: &str, update: &InferredState, text_e
     if dialog_changed {
         crate::commands::persist_row(app, &app_state, chat_id);
     }
-    if metric_changed || dialog_changed || demoted {
+    if metric_changed || dialog_changed {
         emit_sessions_updated(app);
     }
 }
@@ -734,7 +702,7 @@ mod tests {
     }
 
     #[test]
-    fn interrupt_marker_flags_ended_not_working() {
+    fn interrupt_marker_does_not_promote_to_working() {
         // The newest entry is an Esc-cancel marker following a working turn.
         let lines = [
             user_text("do the thing"),
@@ -742,14 +710,13 @@ mod tests {
             user_text("[Request interrupted by user]"),
         ];
         let r = infer_state(&refs(&lines)).unwrap();
-        assert!(r.ended, "interrupt marker sets ended");
         assert_ne!(r.state, Some(Status::Working), "must not re-promote to working");
     }
 
     #[test]
-    fn interrupt_marker_variant_for_tool_use_flags_ended() {
+    fn interrupt_marker_variant_for_tool_use_does_not_promote() {
         let lines = [user_text("[Request interrupted by user for tool use]")];
-        assert!(infer_state(&refs(&lines)).unwrap().ended);
+        assert_ne!(infer_state(&refs(&lines)).and_then(|r| r.state), Some(Status::Working));
     }
 
     #[test]
@@ -760,34 +727,26 @@ mod tests {
             user_text("ok now do this instead"),
         ];
         let r = infer_state(&refs(&lines)).unwrap();
-        assert!(!r.ended, "the newer entry is a real prompt, not a cancel");
         assert_eq!(r.state, Some(Status::Working));
     }
 
     #[test]
     fn interrupt_marker_prefix_is_locked() {
-        // This exact transcript marker is now the *sole* Esc-cancel signal: the
-        // old idle_probe terminal-screen backstop was retired once real
-        // transcripts proved instant cancels DO write it (sub-second cases). Lock
-        // the prefix and its known variants so a Claude Code wording change can't
-        // silently disable cancel detection without failing a test.
+        // The `Interrupt` hook settles a cancelled turn; the watcher must still
+        // recognise the marker it leaves, or it would read the marker as a prompt
+        // and promote the settled row back to Working. Lock the prefix and its
+        // known variants so a wording change fails a test.
         assert_eq!(INTERRUPT_MARKER_PREFIX, "[Request interrupted by user");
         assert!("[Request interrupted by user]".starts_with(INTERRUPT_MARKER_PREFIX));
         assert!("[Request interrupted by user for tool use]".starts_with(INTERRUPT_MARKER_PREFIX));
     }
 
     #[test]
-    fn instant_cancel_marker_alone_flags_ended() {
-        // The instant Esc-cancel: a prompt is submitted then cancelled before the
-        // model emits anything, so the marker is the only entry with no preceding
-        // assistant output. Empirically Claude Code DOES write the marker for
-        // these (verified sub-second in real transcripts), which is why the
-        // watcher marker path fully replaces idle_probe's screen guess. This shape
-        // must flag `ended` and never read as a fresh Working prompt.
+    fn instant_cancel_marker_alone_does_not_promote() {
+        // The instant Esc-cancel: the marker is the only entry, with no assistant
+        // output before it, and must not read as a fresh prompt.
         let lines = [user_text("[Request interrupted by user]")];
-        let r = infer_state(&refs(&lines)).unwrap();
-        assert!(r.ended, "a lone instant-cancel marker flags ended");
-        assert_ne!(r.state, Some(Status::Working), "must not read the marker as a fresh prompt");
+        assert_ne!(infer_state(&refs(&lines)).and_then(|r| r.state), Some(Status::Working));
     }
 
     // -------- turn_duration / sidechain skipping --------
@@ -815,14 +774,13 @@ mod tests {
 
     #[test]
     fn interrupt_marker_not_overridden_by_turn_duration() {
-        // An Esc-cancel must still demote even with an older turn_duration present.
+        // An Esc-cancel marker must not promote even with an older turn_duration present.
         let lines = [
             turn_duration(Some(2)),
             assistant_tool_use(),
             user_text("[Request interrupted by user]"),
         ];
         let r = infer_state(&refs(&lines)).unwrap();
-        assert!(r.ended);
         assert_ne!(r.state, Some(Status::Working));
     }
 
@@ -1083,7 +1041,6 @@ mod tests {
             let lines = [user_text("do X"), assistant_tool_use(), user_tool_result(), assistant_text("one question first"), assistant_calls(&[tool])];
             let r = infer_state(&refs(&lines)).unwrap();
             assert_eq!(r.state, None, "an unanswered {tool} must not resolve to the older tool call's Working, nor the text's Done");
-            assert!(!r.ended);
         }
     }
 
@@ -1150,6 +1107,7 @@ mod tests {
             source: "claude-code".into(),
             model: None,
             input_tokens: None,
+            reported_window: None,
             updated: 0,
             state_entered_at: 0,
             working_accumulated_ms: 0,
@@ -1171,6 +1129,7 @@ mod tests {
             name_shared_by: None,
             controlled: false,
             row_line: None,
+            context_window: None,
             task_lines: Vec::new(),
             dialog_rev: 0,
             shown_name: String::new(),
@@ -1237,7 +1196,6 @@ mod tests {
                 state: Some(Status::Working),
                 model: Some("claude-opus-4-7".into()),
                 input_tokens: Some(42_100),
-                ended: false,
             },
             500,
         );
@@ -1257,7 +1215,6 @@ mod tests {
                 state: Some(Status::Working),
                 model: Some("claude-opus-4-7".into()),
                 input_tokens: Some(100),
-                ended: false,
             },
             500,
         );
@@ -1269,7 +1226,7 @@ mod tests {
         // The main agent was blocked on its own dialog when a subagent's opened;
         // the user approves the main one and the transcript shows it resumed.
         let state = AppState::new();
-        let blocked = crate::state::SetInput { delegated_task: None, message_line: None, message_is_reply: None, id: "s".into(), status: Status::Blocked, label: Some("needs approval: Write".into()), source: None, model: None, input_tokens: None, dialog_entry: None, waiting_backstop_armed: false, turn_begun_by: None };
+        let blocked = crate::state::SetInput { delegated_task: None, message_line: None, message_is_reply: None, id: "s".into(), status: Status::Blocked, label: Some("needs approval: Write".into()), source: None, model: None, input_tokens: None, reported_window: None, dialog_entry: None, waiting_backstop_armed: false, turn_begun_by: None };
         state.apply_set(blocked.clone(), 1_000, &[], None);
         let prompt = crate::state::SubagentPromptRequest { agent_id: "a1".into(), session_id: "sess".into(), agent_type: None, tool_name: "Bash".into(), tool_input: serde_json::Value::Null, label: "needs approval: Bash".into(), subagents_dir: None };
         state.open_subagent_prompt(blocked, prompt, 2_000, None);
