@@ -23,7 +23,7 @@
           "ROW ORDER is decided by `session_sort` and `group_by_host` (commands::sort_rows), applied to the display snapshot. A build you deploy defaults to `name` and the downloadable app to `recent_update`, so a re-shoot from a local deploy lists the rows alphabetically where frames taken before the sort existed show them in arrival order. Nothing in the frame claims an order, so either is a true picture; set the order deliberately rather than leaving it to the build."
         ]
       },
-      "verifiedAt": "at-capture"
+      "verifiedAt": "a0a1b2c"
     },
     {
       "id": "hero-macos",
@@ -95,7 +95,7 @@
           "FRAME: `dash.add_hairline` runs the screenshot skill's `hairline.py --require`, which strokes the edge in place. The capture as it stands just before that step — after the halo trim and the sRGB conversion — is committed beside the frame, in docs/screenshots/raw/ under the same name; a --probe run keeps none."
         ]
       },
-      "verifiedAt": "2b3fd81"
+      "verifiedAt": "a0a1b2c"
     },
     {
       "id": "terminal-tabs-windows",
