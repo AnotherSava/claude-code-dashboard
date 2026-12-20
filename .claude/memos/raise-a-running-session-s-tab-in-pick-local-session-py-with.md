@@ -13,3 +13,6 @@ Where: _raise_tab in integrations/pick-local-session.py, the loop over ("session
 Constraints: it works only once the running agterm is 0.44.0 or later. On 2026-11-24 /Applications/agterm.app held a 0.44.1-based build while the running instance was still 0.40.0 until relaunch. The Release bundle claims agterm: and Debug builds claim agterm-debug:, so a Debug instance never receives these links. A version gate like CONTEXT_SINCE/TINT_SINCE, or a fallback to the two selects below 0.44.0, needs deciding.
 
 Related: the same release range ships the session.selected events and tree's lastSelectedAt that move-agterm-visit-detection-to-session-selected-and-idle.md is about.
+
+
+2026-12-19: unblocked. The installed and running agterm here is 0.44.1 (agtermctl version), which ships what this memo waits on.

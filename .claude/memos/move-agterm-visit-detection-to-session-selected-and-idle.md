@@ -11,3 +11,6 @@ agterm shipped what the 2026-09-02 asks wanted (reported 2026-11-03 by the agter
 - Poll: `lastSelectedAt` per session in `tree --json` (v0.39) could let the poll see a visit between two ticks. It is absent on sessions restored from older builds.
 - Idle close: `session close --undoable` (v0.39) gives the ⌘W undo grace; read `result.undoable` to log which kind of close happened. Build the argv in agterm_wire beside close_refusal.
 - Also: `pane.focused` (v0.38) for split-pane visits, which session.selected does not cover; `tree.changed` (v0.40) for context/overlay changes.
+
+
+2026-12-19: unblocked. The installed and running agterm here is 0.44.1 (agtermctl version), which ships what this memo waits on.
