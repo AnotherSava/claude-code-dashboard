@@ -18,6 +18,10 @@ use super::{CloseTarget, HostedSession};
 /// export into each client's environment (`remote_session_client_origins` in
 /// its `claude/remote-session/lib.sh`); tmux cannot report it, so it is read
 /// off the client's own process. A client that recorded none reads `unknown`.
+///
+/// The project's `.claude/dashboard.json` closes a hung copy of this script
+/// by the `args` substring `tmux list-panes`, so rewording that line means
+/// updating the rule there, or such a copy goes back to being unruled.
 #[cfg_attr(not(target_os = "windows"), allow(dead_code))]
 pub const LIST_SCRIPT: &str = "tmux has-session 2>/dev/null || exit 0
 tmux list-panes -a -F 'P\t#{session_name}\t#{pane_title}' || exit 1

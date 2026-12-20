@@ -1,0 +1,12 @@
+{
+  "leftovers": {
+    "rules": [
+      {
+        "image": "wsl.exe",
+        "args": "tmux list-panes",
+        "action": "close",
+        "show": false
+      }
+    ]
+  }
+}
