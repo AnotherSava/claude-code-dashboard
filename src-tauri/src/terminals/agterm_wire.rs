@@ -366,8 +366,8 @@ pub(crate) fn agent_tabs(window: &str, tree: &serde_json::Value) -> Vec<AgentTab
 /// process group leader, which for a tab the attach picker or
 /// [`super::agterm`]'s `attach_hosted` opened is the claude repo's `attach.sh`,
 /// while an ssh run by hand carries the session inside its remote command,
-/// after `cc-session.sh`. The same rule as `FOREGROUND_MARKERS` in that repo's
-/// `remote-session/mac/pick-session.py`, which must change with it.
+/// after `cc-session.sh`. The same rule as `remote_project` in that repo's
+/// `skills/shared/remote_tab.py`, which must change with it.
 const ATTACH_MARKERS: [&str; 2] = ["/attach.sh", "/cc-session.sh"];
 
 /// The remote sessions a tab in one window's `tree --json` answer is attached
