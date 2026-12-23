@@ -103,7 +103,9 @@ fn at_least(version: &str, since: (u32, u32, u32)) -> bool {
 /// `parent` is the tree's `parent`, on a companion only, keyed like the
 /// session's own key, since a companion shares its parent's window, and
 /// `agent_gone` is [`agent_gone`] of the session's node where the tree reports
-/// a `foreground` at all, so a tree that does not say leaves every tab joinable.
+/// a `foreground` or a `foregroundShell` at all, so a tree that says neither
+/// leaves every tab joinable. agterm 0.48.0 reports a tab whose agent exited
+/// with no `foreground` key and `foregroundShell` set.
 pub(crate) fn targets_from(window: &str, sessions: &[serde_json::Value]) -> Vec<LabelTarget> {
     sessions
         .iter()
@@ -118,7 +120,7 @@ pub(crate) fn targets_from(window: &str, sessions: &[serde_json::Value]) -> Vec<
                 tint_surfaces: TintSurfaces::IconAndName,
                 attached_remote: attached_name(s).is_some(),
                 parent: s.get("parent").and_then(serde_json::Value::as_str).map(|p| format!("{window}/{p}")),
-                agent_gone: s.get("foreground").is_some() && agent_gone(s),
+                agent_gone: (s.get("foreground").is_some() || s.get("foregroundShell").is_some()) && agent_gone(s),
             })
         })
         .collect()
@@ -724,8 +726,9 @@ mod tests {
         let shell = serde_json::json!({ "id": "S", "title": "⚫ web", "foreground": ["-zsh"] });
         let live = serde_json::json!({ "id": "L", "title": "🔵 web", "foreground": ["claude"] });
         let unsaid = serde_json::json!({ "id": "U", "title": "🔵 web" });
-        let t = targets_from("W", &[exited, shell, live, unsaid]);
-        assert_eq!(t.iter().map(LabelTarget::join_title).collect::<Vec<_>>(), [None, None, Some("🔵 web"), Some("🔵 web")]);
+        let shell_only = serde_json::json!({ "id": "Z", "title": "⚫ web", "foregroundShell": "zsh" });
+        let t = targets_from("W", &[exited, shell, live, unsaid, shell_only]);
+        assert_eq!(t.iter().map(LabelTarget::join_title).collect::<Vec<_>>(), [None, None, Some("🔵 web"), Some("🔵 web"), None]);
     }
 
     /// The tree reports `parent` on a companion only.
