@@ -790,19 +790,27 @@ fn status_from_glyph(glyph: &str) -> Option<(Status, bool)> {
     })
 }
 
-/// The volatile end of a session's title: "[N%]" when the session's context
+/// The volatile end of a session's title: "[✋2]" when the row's workers are
+/// waiting (`AgentSession::workers_waiting`, the most urgent worker state's
+/// glyph and how many are in it), "[N%]" when the session's context
 /// usage is at least `context_threshold` percent of its model's window (the same
 /// figure as the token counter), and "⚠" when the instruction-adherence canary
-/// has flagged the row, space-separated, or `None` when neither applies.
+/// has flagged the row, space-separated, or `None` when none applies. Nothing
+/// parses it back: [`parse_title`] reads the glyph and [`TitleReading::names`]
+/// matches the label as a prefix, so the suffix is free to grow.
 /// `context_threshold <= 0` — or an unknown percentage (no tokens / model /
 /// window) — omits the percent. The drift warning is orthogonal to status, so it
 /// rides alongside whatever glyph the state resolves to.
 fn title_suffix(session: &AgentSession, context_threshold: f32, window_tokens: &HashMap<String, u64>) -> Option<String> {
     let mut suffix = String::new();
+    if let Some(alert) = session.workers_waiting {
+        let _ = write!(suffix, "[{}{}]", status_glyph(alert.status, false), alert.count);
+    }
     if context_threshold > 0.0 {
         if let Some(pct) = context_percent(session, window_tokens) {
             if pct >= context_threshold {
-                let _ = write!(suffix, "[{}%]", pct.round() as u32);
+                let gap = if suffix.is_empty() { "" } else { " " };
+                let _ = write!(suffix, "{gap}[{}%]", pct.round() as u32);
             }
         }
     }
@@ -1612,6 +1620,9 @@ mod tests {
             read: false,
             name_shared_by: None,
             controlled: false,
+            worker_of: None,
+            workers_waiting: None,
+            nested: false,
             row_line: None,
             context_window: None,
             task_lines: Vec::new(),
@@ -1693,6 +1704,22 @@ mod tests {
         assert_eq!(title_suffix(&s, 0.0, &w), None, "threshold 0 turns the percent off");
         s.input_tokens = None;
         assert_eq!(title_suffix(&s, 50.0, &w), None, "no tokens, no percent");
+    }
+
+    #[test]
+    fn a_parents_title_rolls_up_its_waiting_workers_and_keeps_its_own_glyph() {
+        let w = tokens_map();
+        let mut s = session("web", Some("m"), Some(100_000));
+        s.status = Status::Working;
+        s.workers_waiting = Some(crate::state::WorkerAlert { status: Status::Blocked, count: 2 });
+        let title = build_title(&s, 50.0, &w);
+        assert_eq!(title, "🔵 web [✋2] [50%]");
+        let reading = parse_title(&title).expect("our own title parses");
+        assert_eq!(reading.status(), Some(Status::Working), "the parent's glyph is its own");
+        assert!(reading.names("web"), "the roll-up does not hide the row's label");
+        assert!(!reading.names("web fix"), "nor name a worker's");
+        s.workers_waiting = Some(crate::state::WorkerAlert { status: Status::Error, count: 1 });
+        assert_eq!(build_title(&s, 0.0, &w), "🔵 web [🔴1]");
     }
 
     /// Seed the title cache directly. The tuple is (title, asserted_at,

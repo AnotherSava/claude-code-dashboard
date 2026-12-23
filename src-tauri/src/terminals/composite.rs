@@ -147,7 +147,7 @@ impl TerminalAdapter for Composite {
     fn label_targets(&self) -> Option<Vec<LabelTarget>> {
         combine_capability(self.children.iter().map(|c| {
             let child = c.name();
-            c.label_targets().map(|ts| ts.into_iter().map(|t| LabelTarget { key: format!("{child}|{}", t.key), ..t }).collect())
+            c.label_targets().map(|ts| ts.into_iter().map(|t| LabelTarget { key: format!("{child}|{}", t.key), parent: t.parent.map(|p| format!("{child}|{p}")), ..t }).collect())
         }))
     }
 
@@ -164,6 +164,28 @@ impl TerminalAdapter for Composite {
     fn write_tint(&self, key: &str, tint: Option<&super::Tint>) -> Result<(), String> {
         let (target, inner) = self.child_for(key)?;
         target.write_tint(inner, tint)
+    }
+
+    /// Whether any child can nest a session under another.
+    fn can_nest(&self) -> Option<bool> {
+        combine_flag(self.children.iter().map(|c| c.can_nest()))
+    }
+
+    /// Routed by `key`, and refused where `parent` belongs to another child,
+    /// since no terminal nests a session under another terminal's.
+    fn nest_session(&self, key: &str, parent: Option<&str>) -> Result<(), String> {
+        let (target, inner) = self.child_for(key)?;
+        let parent = match parent {
+            Some(p) => {
+                let (owner, inner_parent) = self.child_for(p)?;
+                if owner.name() != target.name() {
+                    return Err(format!("{p:?} is another terminal's session"));
+                }
+                Some(inner_parent)
+            }
+            None => None,
+        };
+        target.nest_session(inner, parent)
     }
 
     /// Each child's own `close_targets`, never derived from the composite's
@@ -397,7 +419,7 @@ mod tests {
     }
 
     fn target(key: &str) -> LabelTarget {
-        LabelTarget { key: key.to_string(), title: Some("🔵 x".to_string()), context: None, budget: LabelBudget::Utf16(200), tint: None, tint_surfaces: super::super::TintSurfaces::IconAndName, attached_remote: false }
+        LabelTarget { key: key.to_string(), title: Some("🔵 x".to_string()), context: None, budget: LabelBudget::Utf16(200), tint: None, tint_surfaces: super::super::TintSurfaces::IconAndName, attached_remote: false, parent: None }
     }
 
     fn composite(children: Vec<Fake>) -> Composite {

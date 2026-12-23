@@ -103,8 +103,13 @@ pub struct DirMove {
 }
 
 /// Every directory a move of `old_path` to `new_path` relocates: the folder
-/// itself, plus each known directory beneath it (`known` is Claude Code's
-/// project index). A subfolder needs its own entry because
+/// itself, plus each known directory beneath it (`known` is
+/// `session_launcher::indexed_dirs`: Claude Code's project index and the
+/// worktrees git records under each entry, so a worktree outside the folder
+/// that derives a moving id is refused as shared like any other folder). A
+/// worktree inside the moved folder is not among them, since git's records
+/// under the folder name it by its old path, which no longer exists by the
+/// time this runs. A subfolder needs its own entry because
 /// with `projects_root` set its id contains the parent's name, so it changes
 /// too; with `projects_root` unset its id is its own name and stays, which the
 /// caller sees as `from == to`.

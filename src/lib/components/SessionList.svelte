@@ -27,7 +27,9 @@
   let visible = $derived.by(() => {
     const window = config.clean_hide_after_ms
     if (!window || window <= 0) return sessions
-    return sessions.filter((s) => !(s.origin == null && s.status === 'idle' && now - s.state_entered_at >= window))
+    // A parent stays while it has workers, which Rust lists directly after it,
+    // so no worker is drawn indented under a row that is not there.
+    return sessions.filter((s, i) => sessions[i + 1]?.nested || !(s.origin == null && s.status === 'idle' && now - s.state_entered_at >= window))
   })
   let hidden = $derived(sessions.length - visible.length)
 </script>

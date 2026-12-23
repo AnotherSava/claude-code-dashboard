@@ -215,6 +215,9 @@ pub struct LiveSession {
     /// carries one. What tells `session_restore` a session started while the
     /// dashboard was down.
     pub newest_start_ms: Option<i64>,
+    /// The speaker's working directory, which `session_restore` reads a
+    /// restored row's `AgentSession::worker_of` from. Never on the wire.
+    pub cwd: String,
 }
 
 /// One registry record behind a [`LiveSession`]: its process and, where the
@@ -582,6 +585,7 @@ fn live_row(chat_id: String, recs: &[&Record], now: i64) -> Option<LiveSession> 
         record_age_ms: speaker.updated_at.max(speaker.status_updated_at).map(|t| (now - t).max(0)),
         records: recs.iter().map(|r| RecordKey { pid: r.pid, session_id: r.session_id.clone() }).collect(),
         newest_start_ms: recs.iter().filter_map(|r| r.started_at).max(),
+        cwd: speaker.cwd.clone(),
     })
 }
 

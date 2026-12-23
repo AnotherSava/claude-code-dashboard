@@ -2355,6 +2355,12 @@ fn apply_event_in(app: &AppHandle, req: &EventRequest, placed: Option<String>) -
                 "SessionStart" => state.note_final_reply(&chat_id, None),
                 _ => {}
             }
+            // Whose worker this row is, read off the directory of the session
+            // driving it, so a worktree's row is drawn under its main
+            // checkout's. The emit below carries a change.
+            if let Some(cwd) = req.payload.get("cwd").and_then(|v| v.as_str()) {
+                state.set_worker_of(&chat_id, crate::worktrees::worker_of(cwd, &chat_id, cfg.projects_root.as_deref()));
+            }
             // Logged once the prompt has landed, because only now is it known
             // whether it became the row's task: off a task boundary
             // `label_policy::select` keeps the previous task and its text, and
@@ -2585,6 +2591,9 @@ mod tests {
             read: false,
             name_shared_by: None,
             controlled: false,
+            worker_of: None,
+            workers_waiting: None,
+            nested: false,
             row_line: None,
             context_window: None,
             task_lines: Vec::new(),
@@ -2813,7 +2822,7 @@ mod tests {
 
     fn live(chat_id: &str, activity: Activity, sessions: usize) -> LiveSession {
         let records = (0..sessions).map(|i| crate::session_registry::RecordKey { pid: 4_242 + i as u32, session_id: None }).collect();
-        LiveSession { chat_id: chat_id.to_string(), name: Some(chat_id.to_string()), activity, activity_age_ms: Some(600), record_age_ms: Some(600), records, newest_start_ms: None }
+        LiveSession { chat_id: chat_id.to_string(), name: Some(chat_id.to_string()), activity, activity_age_ms: Some(600), record_age_ms: Some(600), records, newest_start_ms: None, cwd: String::new() }
     }
 
     fn reg_sync(chat_id: &str, activity: Activity, activity_age_ms: Option<i64>, sessions: usize) -> crate::sync::RegistrySync {

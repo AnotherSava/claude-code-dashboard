@@ -117,6 +117,7 @@ Under the repo root `claude-code-dashboard/`:
     - `workspace_memory.rs` — the agterm window and workspace each project's agent was last seen in, so a started session opens there, in `agterm_workspaces.json`
     - `session_restore.rs` — giving a live session its row back after a restart
     - `alive_stamp.rs` — the previous run's last heartbeat, which tells `session_restore` a session started while the dashboard was down
+    - `worktrees.rs` — git worktrees read off the `.git` entries on disk: which repository a folder sits in, a main checkout's worktrees, and the row a worktree's session works for, which the widget draws it under
     - `project_rename.rs` — carrying a project's history, anchors and name over to the id its renamed folder derives, and announcing the rename to peers
     - `log_watcher.rs` — per-session transcript tailing + infer_state + assistant text upsert
     - `membership.rs` — which live sessions belong to a row and which one (its main) drives it
@@ -165,6 +166,8 @@ Under the repo root `claude-code-dashboard/`:
       - `console.rs` — reads and writes a Windows session's console title, the title every Windows terminal renders
       - `tty.rs` — writes a macOS session's title as an OSC 0 escape to its controlling tty
       - `labels.rs` — writes each row's task into a terminal's own per-session context line
+      - `tints.rs` — tints each session's sidebar row, by its model or for a `⇄` tab
+      - `nesting.rs` — nests a worktree worker's tab under its parent's tab, on a terminal whose sidebar groups sessions (agterm)
       - `stale_check.rs` — catches a tab that has stopped following its session
       - `snapshot_watch.rs` / `window_files.rs` — the directory watch and per-window bookkeeping two adapters share
     - `auto_resize.rs` — Up/Down content-fit window + vertical resize lock (Win32 hit-test subclass / macOS height pin) + dark class brush

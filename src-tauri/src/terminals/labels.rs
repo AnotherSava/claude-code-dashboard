@@ -198,6 +198,9 @@ pub struct DesiredLabel {
     /// The model the row's session runs, `AgentSession::model`, which
     /// `tints::plan` weighs against the default; `None` where it is not known.
     pub model: Option<String>,
+    /// The row this one works for, `AgentSession::worker_of`, under whose tab
+    /// `nesting::plan` places this row's tab.
+    pub worker_of: Option<String>,
 }
 
 impl DesiredLabel {
@@ -205,7 +208,7 @@ impl DesiredLabel {
     /// Every caller of [`join`] builds its rows here, so the label a title is
     /// matched against cannot drift from the one written.
     pub fn for_row(s: &AgentSession, context: Option<String>) -> Self {
-        DesiredLabel { row: s.id.clone(), label: s.display_label().to_string(), context, remote: false, model: s.model.clone() }
+        DesiredLabel { row: s.id.clone(), label: s.display_label().to_string(), context, remote: false, model: s.model.clone(), worker_of: s.worker_of.clone() }
     }
 
     /// A synced row as the join ranks it: one entry per name it answers to
@@ -213,7 +216,7 @@ impl DesiredLabel {
     /// the origin wrote, which a rename on either machine can make differ from
     /// this one's.
     pub fn for_synced_row(s: &AgentSession, context: Option<String>) -> Vec<Self> {
-        crate::attention::remote_names(s).into_iter().map(|name| DesiredLabel { row: s.id.clone(), label: name.to_string(), context: context.clone(), remote: true, model: s.model.clone() }).collect()
+        crate::attention::remote_names(s).into_iter().map(|name| DesiredLabel { row: s.id.clone(), label: name.to_string(), context: context.clone(), remote: true, model: s.model.clone(), worker_of: s.worker_of.clone() }).collect()
     }
 }
 
@@ -393,6 +396,10 @@ fn run(app: &AppHandle, adapter: &dyn TerminalAdapter) {
     let mut tinting: Option<bool> = None;
     let mut tinted: HashMap<String, (String, super::Tint)> = HashMap::new();
     let mut last_tint_outcome: Option<&'static str> = None;
+    let mut nesting: Option<bool> = None;
+    let mut nested: HashMap<String, String> = HashMap::new();
+    let mut nest_refused: std::collections::HashSet<(String, Option<String>)> = std::collections::HashSet::new();
+    let mut last_nest_outcome: Option<&'static str> = None;
     loop {
         let (set, poked) = {
             let mut held = lock.lock().unwrap();
@@ -439,6 +446,18 @@ fn run(app: &AppHandle, adapter: &dyn TerminalAdapter) {
                 last_tint_outcome = Some(slug);
             } else {
                 tracing::debug!(decision = "tint_pass", terminal, outcome = slug, "terminal tints pass");
+            }
+        }
+        if nesting.is_none() {
+            nesting = adapter.can_nest();
+        }
+        if let (Some(true), Some(targets)) = (nesting, &targets) {
+            let slug = super::nesting::pass(adapter, &set.rows, targets, &mut nested, &mut nest_refused).slug();
+            if last_nest_outcome != Some(slug) {
+                tracing::info!(decision = "nest_pass", terminal, outcome = slug, "terminal nesting pass");
+                last_nest_outcome = Some(slug);
+            } else {
+                tracing::debug!(decision = "nest_pass", terminal, outcome = slug, "terminal nesting pass");
             }
         }
         last = Some(LastPass { at: Instant::now(), failed: tint_failed || matches!(outcome, Outcome::Unanswered | Outcome::WriteFailed) });
@@ -713,7 +732,7 @@ mod tests {
 
     /// The row `id`, labelled `id` on its tab, wanting `context`.
     fn row(id: &str, context: Option<&str>) -> DesiredLabel {
-        DesiredLabel { row: id.into(), label: id.into(), context: context.map(Into::into), remote: false, model: None }
+        DesiredLabel { row: id.into(), label: id.into(), context: context.map(Into::into), remote: false, model: None, worker_of: None }
     }
 
     /// The row `dash` wanting the context `Fix the build`.
@@ -723,7 +742,7 @@ mod tests {
 
     /// A session titled `title`, showing `context`.
     fn target(key: &str, title: Option<&str>, context: Option<&str>) -> LabelTarget {
-        LabelTarget { key: key.into(), title: title.map(Into::into), context: context.map(Into::into), budget: LabelBudget::Utf16(BUDGET), tint: None, tint_surfaces: crate::terminals::TintSurfaces::NameOnly, attached_remote: false }
+        LabelTarget { key: key.into(), title: title.map(Into::into), context: context.map(Into::into), budget: LabelBudget::Utf16(BUDGET), tint: None, tint_surfaces: crate::terminals::TintSurfaces::NameOnly, attached_remote: false, parent: None }
     }
 
     fn write(row: &str, key: &str, text: &str, replaced: Option<&str>) -> PlannedWrite {

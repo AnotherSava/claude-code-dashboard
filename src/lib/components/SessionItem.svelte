@@ -232,7 +232,7 @@
   }
 </script>
 
-<div class="row">
+<div class="row" class:nested={session.nested}>
   <div class="content">
     <div class="top">
       <div class="name">
@@ -288,6 +288,20 @@
   }
   .row:last-child {
     border-bottom: none;
+  }
+  .row.nested {
+    position: relative;
+    padding-left: 28px;
+  }
+  .row.nested::before {
+    content: '';
+    position: absolute;
+    left: 16px;
+    top: 0;
+    height: 50%;
+    width: 7px;
+    border-left: 1px solid #4a4a50;
+    border-bottom: 1px solid #4a4a50;
   }
   .pulse {
     animation: pulse 1.6s ease-in-out infinite;

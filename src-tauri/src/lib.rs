@@ -60,6 +60,7 @@ mod usage_history;
 mod usage_limits;
 mod waiting_settle;
 mod workspace_memory;
+mod worktrees;
 
 use config::ConfigState;
 use log_watcher::WatcherRegistry;
@@ -772,6 +773,9 @@ fn seed_dev_sessions(app: &tauri::AppHandle) {
                 read: false,
                 name_shared_by: None,
                 controlled: false,
+                worker_of: None,
+                workers_waiting: None,
+                nested: false,
                 row_line: None,
                 context_window: None,
                 task_lines: Vec::new(),

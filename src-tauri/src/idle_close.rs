@@ -191,7 +191,7 @@ mod tests {
     const WINDOW: u64 = 3_600_000;
 
     fn row(id: &str) -> DesiredLabel {
-        DesiredLabel { row: id.into(), label: id.into(), context: None, remote: false, model: None }
+        DesiredLabel { row: id.into(), label: id.into(), context: None, remote: false, model: None, worker_of: None }
     }
 
     fn tab(key: &str, title: &str) -> CloseTarget {

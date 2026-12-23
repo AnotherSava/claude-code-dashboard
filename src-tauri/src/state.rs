@@ -299,6 +299,16 @@ pub struct ReportedWindow {
     pub tokens: u64,
 }
 
+/// A parent row's roll-up of its workers' urgent states; see
+/// [`AgentSession::workers_waiting`].
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct WorkerAlert {
+    /// `Blocked` where any worker is blocked, else `Error`.
+    pub status: Status,
+    /// How many workers are in that status.
+    pub count: usize,
+}
+
 #[derive(Clone, Debug, Serialize, Deserialize)]
 pub struct AgentSession {
     pub id: String,
@@ -688,6 +698,30 @@ pub struct AgentSession {
     /// which carries it to the other machine's widget.
     #[serde(default)]
     pub controlled: bool,
+    /// The row this session works for: the one its git repository's main
+    /// checkout derives, where the session runs in a worktree of it
+    /// (`worktrees::worker_of`). Derived from the directory on every event that
+    /// drives the row, so nothing registers a worker and a worktree removed
+    /// leaves no stale link once the row ends. Rides the sync push, where the
+    /// receiver namespaces it like the row's own id (`sync::ingest`).
+    #[serde(default)]
+    pub worker_of: Option<String>,
+    /// The most urgent state among this row's workers and how many are in it,
+    /// where any worker is `Blocked` or `Error`: what the parent's tab title
+    /// rolls up as `[✋2]` (`terminal_title::build_title`). The row's own
+    /// status is untouched by it.
+    ///
+    /// Always `None` in `AppState`. Stamped by `commands::stamp_workers` over
+    /// the snapshot the titles and the widget are written from, local workers
+    /// for a local parent and one device's workers for a synced one.
+    #[serde(default)]
+    pub workers_waiting: Option<WorkerAlert>,
+    /// Whether this row is a worker whose parent row is in the same snapshot,
+    /// so the widget draws it indented under that row, which
+    /// `commands::stamp_workers` has moved it beneath. Always `false` in
+    /// `AppState`, a display fact like [`AgentSession::read`].
+    #[serde(default)]
+    pub nested: bool,
     /// The text of the widget row's task line, the [`AgentSession::row_line`]
     /// verdict. The frontend draws it rather than deciding it, so the row and
     /// the terminal headline `terminal_title` writes from the same function
@@ -1831,6 +1865,9 @@ fn new_session(
         read: false,
         name_shared_by: None,
         controlled: false,
+        worker_of: None,
+        workers_waiting: None,
+        nested: false,
         row_line: None,
         context_window: None,
         task_lines: Vec::new(),
@@ -2239,6 +2276,16 @@ impl AppState {
             changed = true;
         }
         changed
+    }
+
+    /// Record which row `id` works for (`AgentSession::worker_of`), leaving
+    /// `updated` alone. Both callers emit afterwards whatever it changed, so
+    /// nothing is answered.
+    pub fn set_worker_of(&self, id: &str, worker_of: Option<String>) {
+        let mut sessions = self.sessions.lock().unwrap();
+        if let Some(session) = sessions.iter_mut().find(|s| s.id == id) {
+            session.worker_of = worker_of;
+        }
     }
 
     /// Record that row `id`'s session now runs `model`, as a `PostModelSwitch`
@@ -3977,6 +4024,9 @@ why did this become the task?");
             read: false,
             name_shared_by: None,
             controlled: false,
+            worker_of: None,
+            workers_waiting: None,
+            nested: false,
             row_line: None,
             context_window: None,
             task_lines: Vec::new(),
@@ -4283,6 +4333,9 @@ why did this become the task?");
             read: false,
             name_shared_by: None,
             controlled: false,
+            worker_of: None,
+            workers_waiting: None,
+            nested: false,
             row_line: None,
             context_window: None,
             task_lines: Vec::new(),

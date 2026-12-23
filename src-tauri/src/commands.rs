@@ -1,4 +1,4 @@
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 
 use crate::config::{Config, ConfigState, SessionSort};
 use crate::custom_names::CustomNamesStore;
@@ -172,7 +172,45 @@ pub(crate) fn display_snapshot_versioned(app: &AppHandle) -> (u64, Vec<AgentSess
     if let Some(cfg) = cfg {
         sort_rows(&mut sessions, cfg.session_sort, cfg.group_by_host);
     }
+    let sessions = stamp_workers(sessions);
     (seq, sessions)
+}
+
+/// Draw each worker under its parent: a row whose [`AgentSession::worker_of`]
+/// names a row in `rows` is marked [`AgentSession::nested`] and moved directly
+/// beneath that row, the workers of one parent keeping the order [`sort_rows`]
+/// gave them, and the parent is stamped with [`AgentSession::workers_waiting`].
+/// A worker whose parent is absent stays where it was sorted, unmarked, so a
+/// worktree session with no session in its main checkout is an ordinary row.
+///
+/// `Blocked` outranks `Error` in the roll-up because a blocked worker is
+/// waiting on the user, while an errored one has stopped on its own. A
+/// controlled worker ([`AgentSession::controlled`]) is left out of it, since
+/// the agent running it answers its turns, not the user.
+pub(crate) fn stamp_workers(rows: Vec<AgentSession>) -> Vec<AgentSession> {
+    use crate::state::{Status, WorkerAlert};
+    let parents: HashSet<String> = rows.iter().filter(|s| s.worker_of.is_none()).map(|s| s.id.clone()).collect();
+    let parent_of = |s: &AgentSession| s.worker_of.clone().filter(|p| parents.contains(p));
+    let mut workers: HashMap<String, Vec<AgentSession>> = HashMap::new();
+    let mut tops = Vec::with_capacity(rows.len());
+    for mut s in rows {
+        match parent_of(&s) {
+            Some(p) => {
+                s.nested = true;
+                workers.entry(p).or_default().push(s);
+            }
+            None => tops.push(s),
+        }
+    }
+    let mut out = Vec::with_capacity(tops.len() + workers.values().map(Vec::len).sum::<usize>());
+    for mut top in tops {
+        let mine = workers.remove(&top.id).unwrap_or_default();
+        let count = |status: Status| mine.iter().filter(|w| !w.controlled && w.status == status).count();
+        top.workers_waiting = [Status::Blocked, Status::Error].into_iter().map(|status| WorkerAlert { status, count: count(status) }).find(|a| a.count > 0);
+        out.push(top);
+        out.extend(mine);
+    }
+    out
 }
 
 /// Put the rows in the order the widget lists them. With `group_by_host` the
@@ -1690,6 +1728,58 @@ mod tests {
         let rows = [remote("chrome", "a", 9_000), row("local-old", Status::Done, 1_000, None), remote("AIR", "b", 5_000), row("local-new", Status::Done, 2_000, None), remote("AIR", "c", 6_000)];
         assert_eq!(sorted(&rows, SessionSort::RecentUpdate, true), ["local-new", "local-old", "AIR/c", "AIR/b", "chrome/a"]);
         assert_eq!(sorted(&rows, SessionSort::Name, true), ["local-new", "local-old", "AIR/b", "AIR/c", "chrome/a"]);
+    }
+
+    fn worker(id: &str, parent: &str, status: Status) -> AgentSession {
+        let mut s = row(id, status, 0, None);
+        s.worker_of = Some(parent.into());
+        s
+    }
+
+    #[test]
+    fn workers_are_drawn_under_their_parent_in_their_own_order() {
+        let rows = vec![worker("web-b", "web", Status::Working), row("api", Status::Done, 0, None), worker("web-a", "web", Status::Done), row("web", Status::Done, 0, None)];
+        let out = stamp_workers(rows);
+        let ids: Vec<&str> = out.iter().map(|s| s.id.as_str()).collect();
+        assert_eq!(ids, ["api", "web", "web-b", "web-a"]);
+        assert_eq!(out.iter().map(|s| s.nested).collect::<Vec<_>>(), [false, false, true, true]);
+        assert_eq!(out[1].workers_waiting, None, "no worker is blocked or errored");
+        assert_eq!(out[2].status, Status::Working, "a worker keeps its own status");
+    }
+
+    #[test]
+    fn a_worker_whose_parent_is_absent_is_an_ordinary_row() {
+        let out = stamp_workers(vec![worker("web-fix", "web", Status::Blocked), row("api", Status::Done, 0, None)]);
+        assert_eq!(out.iter().map(|s| (s.id.as_str(), s.nested)).collect::<Vec<_>>(), [("web-fix", false), ("api", false)]);
+        assert_eq!(out[1].workers_waiting, None);
+    }
+
+    #[test]
+    fn the_parent_rolls_up_its_most_urgent_workers() {
+        let rows = vec![row("web", Status::Working, 0, None), worker("a", "web", Status::Error), worker("b", "web", Status::Blocked), worker("c", "web", Status::Blocked)];
+        let out = stamp_workers(rows);
+        assert_eq!(out[0].workers_waiting, Some(crate::state::WorkerAlert { status: Status::Blocked, count: 2 }));
+        assert_eq!(out[0].status, Status::Working, "the parent's own status is its own");
+        let out = stamp_workers(vec![row("web", Status::Done, 0, None), worker("a", "web", Status::Error)]);
+        assert_eq!(out[0].workers_waiting, Some(crate::state::WorkerAlert { status: Status::Error, count: 1 }));
+    }
+
+    #[test]
+    fn a_controlled_worker_is_left_out_of_the_roll_up() {
+        let mut w = worker("a", "web", Status::Blocked);
+        w.controlled = true;
+        let out = stamp_workers(vec![row("web", Status::Done, 0, None), w]);
+        assert_eq!(out[0].workers_waiting, None);
+    }
+
+    #[test]
+    fn a_synced_worker_nests_under_its_own_devices_parent() {
+        let mut parent = remote("AIR", "web", 0);
+        parent.worker_of = None;
+        let mut w = remote("AIR", "web-fix", 0);
+        w.worker_of = Some("AIR/web".into());
+        let out = stamp_workers(vec![w, row("web", Status::Done, 0, None), parent]);
+        assert_eq!(out.iter().map(|s| (s.id.as_str(), s.nested)).collect::<Vec<_>>(), [("web", false), ("AIR/web", false), ("AIR/web-fix", true)]);
     }
 
     #[test]

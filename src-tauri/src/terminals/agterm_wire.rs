@@ -47,6 +47,11 @@ pub(crate) const CONTEXT_SINCE: (u32, u32, u32) = (0, 26, 0);
 /// The first agterm release with `session tint`, 0.39.0.
 pub(crate) const TINT_SINCE: (u32, u32, u32) = (0, 39, 0);
 
+/// The first agterm release that moves a top-level session under another as
+/// its companion (`session move --parent`), 0.44.0. 0.43.0 moved only a
+/// companion between parents.
+pub(crate) const NEST_SINCE: (u32, u32, u32) = (0, 44, 0);
+
 /// The `version --json` answer's app version, or `None` when the shape is not
 /// what this knows.
 pub(crate) fn app_version(value: &serde_json::Value) -> Option<&str> {
@@ -66,6 +71,11 @@ pub(crate) fn supports_context(version: &str) -> bool {
 /// Whether `version` is at least [`TINT_SINCE`], by [`supports_context`]'s rule.
 pub(crate) fn supports_tint(version: &str) -> bool {
     at_least(version, TINT_SINCE)
+}
+
+/// Whether `version` is at least [`NEST_SINCE`], by [`supports_context`]'s rule.
+pub(crate) fn supports_nesting(version: &str) -> bool {
+    at_least(version, NEST_SINCE)
 }
 
 fn at_least(version: &str, since: (u32, u32, u32)) -> bool {
@@ -90,6 +100,8 @@ fn at_least(version: &str, since: (u32, u32, u32)) -> bool {
 ///
 /// `tint` is read from the tree's `tint` and `tintOn` ([`Tint::from_node`]),
 /// and `attached_remote` from what runs in the session ([`attached_name`]).
+/// `parent` is the tree's `parent`, on a companion only, keyed like the
+/// session's own key, since a companion shares its parent's window.
 pub(crate) fn targets_from(window: &str, sessions: &[serde_json::Value]) -> Vec<LabelTarget> {
     sessions
         .iter()
@@ -103,6 +115,7 @@ pub(crate) fn targets_from(window: &str, sessions: &[serde_json::Value]) -> Vec<
                 tint: Tint::from_node(s),
                 tint_surfaces: TintSurfaces::IconAndName,
                 attached_remote: attached_name(s).is_some(),
+                parent: s.get("parent").and_then(serde_json::Value::as_str).map(|p| format!("{window}/{p}")),
             })
         })
         .collect()
@@ -300,6 +313,16 @@ pub(crate) fn close_refusal(node: &serde_json::Value) -> Option<String> {
     (super::agterm_facts::occupant(Some(node)) != super::Occupant::Agent).then(|| "the pane the title belongs to is no longer running the agent".to_string())
 }
 
+/// Why `session` must not be closed because sessions are nested under it, or
+/// `None` when none is. `tree` is its window's `tree --json` answer. A plain
+/// `session close` ends a parent's companions with it, and a companion is
+/// usually a worktree worker [`crate::terminals::nesting`] nested there, whose
+/// agent may be mid-turn whatever the parent's row says.
+pub(crate) fn companions_refusal(tree: &serde_json::Value, session: &str) -> Option<String> {
+    let companions = crate::agterm::session_nodes(tree).filter(|s| s.get("parent").and_then(serde_json::Value::as_str) == Some(session)).count();
+    (companions > 0).then(|| format!("{companions} session(s) nested under it would be closed with it"))
+}
+
 /// One agterm tab running the agent: its working directory, agterm's id for the
 /// session, and the workspace it sits in.
 #[derive(Clone, Debug, PartialEq, Eq, serde::Serialize)]
@@ -378,6 +401,28 @@ pub(crate) fn tint_argv(window: &str, session: &str, tint: Option<&Tint>) -> Vec
     }
     argv.extend(["--target".into(), session.into(), "--window".into(), window.into(), "--json".into()]);
     argv
+}
+
+/// The argv that moves the session at `key` under the session at `parent`
+/// (`session move --parent`), or makes it top-level again
+/// (`session move --top-level`, which places it after its former group). Both
+/// are [`targets_from`] keys; agterm refuses a parent in another window, so a
+/// pair in two windows is refused here without asking it.
+pub(crate) fn nest_argv(key: &str, parent: Option<&str>) -> Result<Vec<String>, String> {
+    let (window, session) = split_key(key).ok_or_else(|| format!("not a key this adapter minted: {key}"))?;
+    let mut argv: Vec<String> = vec!["session".into(), "move".into()];
+    match parent {
+        Some(parent) => {
+            let (parent_window, parent_session) = split_key(parent).ok_or_else(|| format!("not a key this adapter minted: {parent}"))?;
+            if parent_window != window {
+                return Err("the parent session is in another window".into());
+            }
+            argv.extend(["--parent".into(), parent_session.into()]);
+        }
+        None => argv.push("--top-level".into()),
+    }
+    argv.extend(["--target".into(), session.into(), "--window".into(), window.into(), "--json".into()]);
+    Ok(argv)
 }
 
 /// Every workspace id in one window's `tree --json` answer.
@@ -667,6 +712,30 @@ mod tests {
         let t = targets_from("W", &[attach, local]);
         assert_eq!((t[0].tint, t[0].attached_remote), (Some(Tint { colour: TintColour::Gray, on: TintOn::IconAndName }), true));
         assert_eq!((t[1].tint, t[1].attached_remote), (None, false));
+    }
+
+    /// The tree reports `parent` on a companion only.
+    #[test]
+    fn a_target_reads_its_parent_keyed_like_its_own_key() {
+        let parent = serde_json::json!({ "id": "P", "title": "🔵 web" });
+        let companion = serde_json::json!({ "id": "C", "title": "⇄ 🟢 web fix", "parent": "P" });
+        let t = targets_from("W", &[parent, companion]);
+        assert_eq!((t[0].parent.as_deref(), t[1].parent.as_deref()), (None, Some("W/P")));
+    }
+
+    #[test]
+    fn a_session_with_companions_refuses_a_close() {
+        let tree = serde_json::json!({ "ok": true, "result": { "tree": { "workspaces": [{ "id": "ws", "sessions": [{ "id": "P" }, { "id": "C", "parent": "P" }] }] } } });
+        assert!(companions_refusal(&tree, "P").is_some());
+        assert_eq!(companions_refusal(&tree, "C"), None);
+    }
+
+    #[test]
+    fn a_nest_moves_under_a_parent_in_the_same_window_and_back_to_the_top() {
+        assert_eq!(nest_argv("W/C", Some("W/P")).unwrap(), ["session", "move", "--parent", "P", "--target", "C", "--window", "W", "--json"]);
+        assert_eq!(nest_argv("W/C", None).unwrap(), ["session", "move", "--top-level", "--target", "C", "--window", "W", "--json"]);
+        assert!(nest_argv("W/C", Some("X/P")).is_err(), "agterm keeps a companion in its parent's window");
+        assert!(supports_nesting("0.44.0") && !supports_nesting("0.43.9"));
     }
 
     #[test]

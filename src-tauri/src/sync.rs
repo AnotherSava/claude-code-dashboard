@@ -557,6 +557,9 @@ fn ingest(
         let raw_id = s.id.clone();
         s.id = namespaced_id(device, &raw_id);
         s.origin = Some(device.to_string());
+        // A worker's parent is a row of the same device, so it is named the
+        // way that row is named here.
+        s.worker_of = s.worker_of.map(|parent| namespaced_id(device, &parent));
         s.display_name = None; // receiver's custom names win at emit time
         // The sender's own verdict, which `commands::stamp_read` then ORs with
         // whatever this machine observed for itself rather than overwriting.
@@ -1382,7 +1385,7 @@ pub fn receipt_status(receipt: &Receipt) -> StatusCode {
             Some("start_no_directory") => StatusCode::NOT_FOUND,
             Some("start_unattested") | Some("messages_not_accepted") => StatusCode::FORBIDDEN,
             Some("start_already_running") | Some("start_ambiguous_project") => StatusCode::CONFLICT,
-            Some("start_untrusted_directory") | Some("start_no_launcher") | Some("start_launch_failed") | Some("start_not_realized") => StatusCode::SERVICE_UNAVAILABLE,
+            Some("start_untrusted_directory") | Some("start_untrusted_repository") | Some("start_no_launcher") | Some("start_launch_failed") | Some("start_not_realized") => StatusCode::SERVICE_UNAVAILABLE,
             // A local start: the session now exists, and the relay was still
             // declined — the same answer as `local_target`, and the same status,
             // because what the caller asked for is what did not happen. The
@@ -2375,6 +2378,9 @@ mod tests {
             read: false,
             name_shared_by: None,
             controlled: false,
+            worker_of: None,
+            workers_waiting: None,
+            nested: false,
             row_line: None,
             context_window: None,
             task_lines: Vec::new(),
@@ -2459,6 +2465,14 @@ mod tests {
         assert_eq!(dev.sessions[0].origin.as_deref(), Some("laptop"));
         assert_eq!(dev.last_seen, 100);
         assert_eq!(dev.origin_addr, "http://1.2.3.4:9078");
+    }
+
+    #[test]
+    fn ingest_names_a_workers_parent_as_a_row_of_that_device() {
+        let mut item = push_item("proj-fix", 0);
+        item.session.worker_of = Some("proj".into());
+        let (dev, _) = ingest("laptop", vec![item], None, crate::tailnet::Attestation::Claimed, None, &no_persisted(), 100, "http://1.2.3.4:9078".into());
+        assert_eq!(dev.sessions[0].worker_of.as_deref(), Some("laptop/proj"));
     }
 
     #[test]
@@ -2725,6 +2739,7 @@ mod tests {
             record_age_ms: Some(1_500),
             records: vec![crate::session_registry::RecordKey { pid: 4_242, session_id: Some("abc".into()) }, crate::session_registry::RecordKey { pid: 4_243, session_id: Some("def".into()) }],
             newest_start_ms: None,
+            cwd: String::new(),
         }];
         let push = build_push("desktop", 9078, &[], 0, 0, Some(&regs), true, Vec::new(), Vec::new());
         let rows = push.registry_sessions.expect("registry rows ride the push");
@@ -3144,7 +3159,7 @@ mod tests {
         assert_eq!(refused("start_unattested"), StatusCode::FORBIDDEN);
         assert_eq!(refused("start_already_running"), StatusCode::CONFLICT);
         assert_eq!(refused("start_ambiguous_project"), StatusCode::CONFLICT, "two directories answer to the id, as two sessions do for ambiguous_target");
-        for reason in ["start_untrusted_directory", "start_no_launcher", "start_launch_failed", "start_not_realized"] {
+        for reason in ["start_untrusted_directory", "start_untrusted_repository", "start_no_launcher", "start_launch_failed", "start_not_realized"] {
             assert_eq!(refused(reason), StatusCode::SERVICE_UNAVAILABLE, "{reason} is the machine declining, not the caller erring");
         }
         assert_eq!(refused("local_target_started"), refused("local_target"), "a local start still refuses the relay, so it answers like the refusal it is");

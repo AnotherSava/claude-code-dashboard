@@ -26,8 +26,16 @@
 //! **Which directory.** A project id is derived from a directory and many
 //! directories can derive one id (with `projects_root` unset it is the
 //! basename), so the id is resolved against Claude Code's `~/.claude.json`
-//! index of every directory a session ran in, and a start happens only where
-//! exactly one existing directory derives it.
+//! index of every directory a session ran in, plus the git worktrees of the
+//! main checkouts it lists, and a start happens only where exactly one existing
+//! directory derives it. A worktree has to be found through its main checkout
+//! because Claude Code writes no index entry for one: a session run in a
+//! worktree of a trusted repository left nothing under the worktree's own path
+//! (measured on 2.1.341).
+//!
+//! **Whether Claude Code trusts it** is decided by Claude Code's own rule
+//! (see [`trust_scope`]), not by the directory's own entry alone, which said
+//! "untrusted" for folders Claude Code opens without asking.
 
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
@@ -77,6 +85,12 @@ pub enum StartRefusal {
     /// registry record at all — measured at 180s with nothing — so this refuses
     /// rather than hanging on something no timeout can bound.
     UntrustedDirectory,
+    /// The directory is in a git repository, a worktree included, whose main
+    /// checkout Claude Code has not been trusted in. Kept apart from
+    /// `UntrustedDirectory` because the remedy differs: Claude Code keys a
+    /// repository's trust on its main checkout, so trusting the folder itself
+    /// is not what clears it.
+    UntrustedRepository,
     /// A start for this project is already in flight.
     AlreadyStarting,
     /// This platform has no launcher wired up.
@@ -107,6 +121,7 @@ impl StartRefusal {
             Self::AmbiguousProject => "start_ambiguous_project",
             Self::NoSuchDirectory => "start_no_directory",
             Self::UntrustedDirectory => "start_untrusted_directory",
+            Self::UntrustedRepository => "start_untrusted_repository",
             Self::AlreadyStarting => "start_already_running",
             Self::NoLauncher => "start_no_launcher",
             Self::LaunchFailed => "start_launch_failed",
@@ -127,6 +142,7 @@ impl StartRefusal {
             Self::AmbiguousProject => "more than one directory on this machine derives that project id, so it does not say which one to start a session in",
             Self::NoSuchDirectory => "that directory does not exist",
             Self::UntrustedDirectory => "Claude Code has not been trusted in that project's directory, so a session would stop at a prompt nobody is there to answer",
+            Self::UntrustedRepository => "that project's directory belongs to a git repository whose main checkout Claude Code has not been trusted in, so a session would stop at a prompt nobody is there to answer",
             Self::AlreadyStarting => "a session for that project is already being started",
             Self::NoLauncher => "this machine has no terminal this dashboard can start a session in",
             Self::LaunchFailed => "the terminal was asked to start a session and failed; this machine's log says why, and a later attempt may succeed",
@@ -156,8 +172,56 @@ fn claude_config_file() -> Option<PathBuf> {
 #[derive(Debug, Clone, PartialEq, Eq)]
 struct StartCandidate {
     dir: String,
-    /// Whether Claude Code has been trusted here.
+    /// Whether Claude Code would open a session here without its trust prompt.
     trusted: bool,
+    /// Whether that trust is the main checkout's of a git repository, which is
+    /// what a refusal has to name.
+    in_repository: bool,
+}
+
+/// Where Claude Code looks up the trust for a directory.
+///
+/// Measured on Claude Code 2.1.341 (Windows), each with no prior index entry
+/// for the folder: a worktree of a trusted main checkout, placed under
+/// untrusted parents, opened with no prompt; a fresh `git init` folder under a
+/// trusted parent prompted, naming the repository; a plain folder under a
+/// trusted parent opened with no prompt, also once its own entry read `false`;
+/// a plain folder under untrusted parents and a worktree of an untrusted main
+/// checkout both prompted. So inside a repository only the main checkout's own
+/// entry counts, and outside one any trusted ancestor does.
+///
+/// A `.git` file that cannot be followed to a main checkout keys the trust on
+/// the folder holding it (`worktrees::Repository::main`), which has no index
+/// entry and so refuses: the direction that leaves no session stuck at a prompt.
+fn trust_scope(dir: &Path) -> Option<PathBuf> {
+    crate::worktrees::repository_of(dir).map(|r| r.main)
+}
+
+/// An index key or a path in the one spelling both are compared in: forward
+/// slashes, no trailing one, and case-folded on Windows, whose index holds
+/// `D:/projects/x` and `d:/projects/x` for one folder.
+fn path_key(path: &str) -> String {
+    let slashed = path.replace('\\', "/");
+    let trimmed = slashed.trim_end_matches('/');
+    if cfg!(windows) { trimmed.to_lowercase() } else { trimmed.to_string() }
+}
+
+/// Every index directory flagged trusted, keyed by [`path_key`].
+fn trusted_keys(projects: &serde_json::Map<String, serde_json::Value>) -> std::collections::HashSet<String> {
+    projects
+        .iter()
+        .filter(|(_, entry)| entry.get("hasTrustDialogAccepted").and_then(serde_json::Value::as_bool).unwrap_or(false))
+        .map(|(dir, _)| path_key(dir))
+        .collect()
+}
+
+/// Whether Claude Code would open `dir` without its trust prompt, by the rule
+/// [`trust_scope`] records, and whether that rule was a repository's.
+fn trust_of(dir: &Path, trusted: &std::collections::HashSet<String>) -> (bool, bool) {
+    match trust_scope(dir) {
+        Some(main) => (trusted.contains(&path_key(&main.to_string_lossy())), true),
+        None => (dir.ancestors().any(|a| trusted.contains(&path_key(&a.to_string_lossy()))), false),
+    }
 }
 
 /// Claude Code's `~/.claude.json`, parsed, or `None` when it could not be read.
@@ -171,10 +235,27 @@ fn claude_project_index() -> Option<serde_json::Value> {
 }
 
 /// Every directory Claude Code's index has recorded a session in, existing or
-/// not, or `None` when the index could not be read.
+/// not, plus the worktrees git records under each, or `None` when the index
+/// could not be read. [`known_dirs`] over the index.
 pub fn indexed_dirs() -> Option<Vec<String>> {
     let config = claude_project_index()?;
-    Some(config.get("projects").and_then(|p| p.as_object()).map(|p| p.keys().cloned().collect()).unwrap_or_default())
+    Some(known_dirs(&config).into_iter().map(|d| d.to_string_lossy().to_string()).collect())
+}
+
+/// Every directory that could derive a project id here: each key of the
+/// index's `projects`, existing or not, followed by the worktrees git records
+/// under it, since Claude Code writes no index entry for a worktree. One
+/// folder listed twice, under two spellings or as an entry and a worktree,
+/// is kept once. Both [`candidates_in`] and `project_rename` enumerate through
+/// this, so a start and a rename agree on which folders derive an id.
+fn known_dirs(config: &serde_json::Value) -> Vec<PathBuf> {
+    let Some(projects) = config.get("projects").and_then(|p| p.as_object()) else { return Vec::new() };
+    let mut seen = std::collections::HashSet::new();
+    projects
+        .keys()
+        .flat_map(|dir| std::iter::once(PathBuf::from(dir)).chain(crate::worktrees::worktrees_of(Path::new(dir))))
+        .filter(|dir| seen.insert(path_key(&dir.to_string_lossy())))
+        .collect()
 }
 
 /// Whether this machine holds any directory that derives a project id.
@@ -221,8 +302,8 @@ fn knowledge_in(index: Option<&serde_json::Value>, project: &str, projects_root:
     if candidates_in(config, project, projects_root).is_empty() { ProjectKnowledge::Unknown } else { ProjectKnowledge::Known }
 }
 
-/// The existing directories in Claude Code's index whose derived id is
-/// `project`, trusted first.
+/// The existing directories in Claude Code's index, and the worktrees of the
+/// main checkouts it lists, whose derived id is `project`, trusted first.
 ///
 /// The index accumulates every directory a session was ever run in, including
 /// system directories and ones that no longer exist, so it is read as the set
@@ -230,17 +311,18 @@ fn knowledge_in(index: Option<&serde_json::Value>, project: &str, projects_root:
 /// beyond membership is decided in [`resolve_dir`].
 fn candidates_in(config: &serde_json::Value, project: &str, projects_root: Option<&str>) -> Vec<StartCandidate> {
     let Some(projects) = config.get("projects").and_then(|p| p.as_object()) else { return Vec::new() };
-    let mut out: Vec<StartCandidate> = projects
-        .iter()
-        .filter(|(dir, _)| derive_chat_id(Some(dir), projects_root) == project)
+    let trusted = trusted_keys(projects);
+    let mut out: Vec<StartCandidate> = known_dirs(config)
+        .into_iter()
         // A directory in the index that is no longer on disk is not a candidate
         // for anything; three of them are stale renames on the user's own
         // machine. This is the one filter applied, because the user cannot
         // choose a folder that is not there.
-        .filter(|(dir, _)| Path::new(dir).is_dir())
-        .map(|(dir, entry)| StartCandidate {
-            dir: dir.clone(),
-            trusted: entry.get("hasTrustDialogAccepted").and_then(serde_json::Value::as_bool).unwrap_or(false),
+        .filter(|dir| dir.is_dir())
+        .filter(|dir| derive_chat_id(Some(&dir.to_string_lossy()), projects_root) == project)
+        .map(|dir| {
+            let (is_trusted, in_repository) = trust_of(&dir, &trusted);
+            StartCandidate { dir: dir.to_string_lossy().to_string(), trusted: is_trusted, in_repository }
         })
         .collect();
     // Trusted first — the ones that will actually work — then by path, so the
@@ -290,6 +372,7 @@ fn resolve_dir(index: Option<&serde_json::Value>, project: &str, projects_root: 
     match candidates_in(index, project, projects_root).as_slice() {
         [] => Err(StartRefusal::NoSuchProject),
         [one] if one.trusted => Ok(PathBuf::from(&one.dir)),
+        [one] if one.in_repository => Err(StartRefusal::UntrustedRepository),
         [_] => Err(StartRefusal::UntrustedDirectory),
         _ => Err(StartRefusal::AmbiguousProject),
     }
@@ -606,6 +689,54 @@ mod tests {
         assert_eq!(resolve_dir(Some(&silent), "web", None), Err(StartRefusal::UntrustedDirectory), "a missing flag is not a yes");
     }
 
+    /// A main checkout at `main` with a worktree at `wt`, written the way git
+    /// writes them, so no git binary is needed.
+    fn worktree(t: &Tree, main: &str, wt: &str) {
+        std::fs::create_dir_all(t.0.join(main).join(".git")).unwrap();
+        std::fs::create_dir_all(t.0.join(wt)).unwrap();
+        let meta = t.0.join(main).join(".git").join("worktrees").join("w");
+        std::fs::create_dir_all(&meta).unwrap();
+        std::fs::write(meta.join("gitdir"), format!("{}\n", t.path(&format!("{wt}/.git")))).unwrap();
+        std::fs::write(meta.join("commondir"), "../..\n").unwrap();
+        std::fs::write(t.0.join(wt).join(".git"), format!("gitdir: {}\n", meta.to_string_lossy())).unwrap();
+    }
+
+    /// Claude Code writes no index entry for a worktree and trusts it by its
+    /// main checkout, so a worktree no session has run in is found through
+    /// the checkout and started.
+    #[test]
+    fn a_worktree_of_a_trusted_checkout_never_run_in_resolves() {
+        let t = Tree::new("wt_trusted", &["untrusted-parent"]);
+        worktree(&t, "isekai", "untrusted-parent/isekai-shops");
+        let index = index_of(&[(&t.path("isekai"), true)]);
+        assert_eq!(resolve_dir(Some(&index), "isekai-shops", None), Ok(PathBuf::from(t.path("untrusted-parent/isekai-shops"))));
+        assert_eq!(knowledge_in(Some(&index), "isekai-shops", None), ProjectKnowledge::Known);
+        let listed = index_of(&[(&t.path("isekai"), true), (&t.path("untrusted-parent/isekai-shops"), false)]);
+        assert_eq!(resolve_dir(Some(&listed), "isekai-shops", None), Ok(PathBuf::from(t.path("untrusted-parent/isekai-shops"))), "a worktree the index also lists is one candidate, and its own flag does not count");
+        assert_eq!(resolve_dir(Some(&index), "isekai", None), Ok(PathBuf::from(t.path("isekai"))), "the main checkout itself is unchanged");
+    }
+
+    /// A worktree of a checkout never trusted is refused, and the refusal names
+    /// the repository rather than the folder.
+    #[test]
+    fn a_worktree_of_an_untrusted_checkout_is_refused_by_its_repository() {
+        let t = Tree::new("wt_untrusted", &[]);
+        worktree(&t, "umain", "uwt");
+        let index = index_of(&[(&t.path("umain"), false), (&t.path("uwt"), true)]);
+        assert_eq!(resolve_dir(Some(&index), "uwt", None), Err(StartRefusal::UntrustedRepository), "a worktree's own flag is not what Claude Code reads");
+        assert!(StartRefusal::UntrustedRepository.detail().contains("main checkout"));
+    }
+
+    /// Outside a repository any trusted ancestor counts, also over the folder's
+    /// own `false`; inside one only the repository's root does.
+    #[test]
+    fn a_trusted_parent_covers_a_plain_folder_and_not_a_repository() {
+        let t = Tree::new("parent", &["plain", "repo/.git", "repo/sub"]);
+        let index = index_of(&[(&t.0.to_string_lossy(), true), (&t.path("plain"), false), (&t.path("repo/sub"), true)]);
+        assert_eq!(resolve_dir(Some(&index), "plain", None), Ok(PathBuf::from(t.path("plain"))));
+        assert_eq!(resolve_dir(Some(&index), "sub", None), Err(StartRefusal::UntrustedRepository), "a subfolder's own flag does not trust the repository it is in");
+    }
+
     /// Nothing deriving the id, and the id only deriving from a directory gone
     /// from disk, are the same fact: the address names nothing here.
     #[test]
@@ -674,6 +805,7 @@ mod tests {
             StartRefusal::AmbiguousProject,
             StartRefusal::NoSuchDirectory,
             StartRefusal::UntrustedDirectory,
+            StartRefusal::UntrustedRepository,
             StartRefusal::AlreadyStarting,
             StartRefusal::NoLauncher,
             StartRefusal::LaunchFailed,
@@ -690,6 +822,7 @@ mod tests {
                 StartRefusal::AmbiguousProject
                 | StartRefusal::NoSuchDirectory
                 | StartRefusal::UntrustedDirectory
+                | StartRefusal::UntrustedRepository
                 | StartRefusal::AlreadyStarting
                 | StartRefusal::NoLauncher
                 | StartRefusal::LaunchFailed
@@ -760,10 +893,10 @@ mod tests {
         }});
 
         let found = candidates_in(&config, "nested", None);
-        assert_eq!(found, vec![StartCandidate { dir: sibling_s, trusted: true }]);
+        assert_eq!(found, vec![StartCandidate { dir: sibling_s, trusted: true, in_repository: false }]);
 
         let untrusted = candidates_in(&config, &leaf, None);
-        assert_eq!(untrusted, vec![StartCandidate { dir: here_s, trusted: false }], "an untrusted folder is still a directory the id could mean");
+        assert_eq!(untrusted, vec![StartCandidate { dir: here_s, trusted: false, in_repository: false }], "an untrusted folder is still a directory the id could mean");
 
         assert!(candidates_in(&config, "zzz-gone-4f2a", None).is_empty(), "a directory that is gone is not a candidate even though the index still lists it — this id DOES derive from a listed path, so only the is_dir filter can reject it");
         assert!(candidates_in(&config, "no-such-directory-anywhere", None).is_empty(), "and an id no listed path derives matches nothing, for the other reason");

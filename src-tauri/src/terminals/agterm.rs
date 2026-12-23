@@ -252,6 +252,21 @@ impl TerminalAdapter for AgtermAdapter {
         crate::agterm::agtermctl_checked(&args).map(|_| ())
     }
 
+    fn can_nest(&self) -> Option<bool> {
+        let version = self.app_version()?;
+        let serves = wire::supports_nesting(version);
+        if !serves {
+            tracing::info!(terminal = NAME, version, "this agterm cannot move a session under another; not nesting");
+        }
+        Some(serves)
+    }
+
+    fn nest_session(&self, key: &str, parent: Option<&str>) -> Result<(), String> {
+        let argv = wire::nest_argv(key, parent)?;
+        let args: Vec<&str> = argv.iter().map(String::as_str).collect();
+        crate::agterm::agtermctl_checked(&args).map(|_| ())
+    }
+
     fn can_close(&self) -> bool {
         true
     }
@@ -874,9 +889,16 @@ fn unrefused_session(key: &str, refusal: impl FnOnce(&str, &Value) -> Option<Str
     }
 }
 
-/// Close `session`, ending every process in it.
+/// Close `session`, ending every process in it, unless sessions are nested
+/// under it ([`wire::companions_refusal`]), read fresh because agterm would
+/// close them too. Every close goes through here, the idle close's and the one
+/// after `/exit` alike.
 #[cfg(target_os = "macos")]
 fn close(window: &str, session: &str) -> Result<(), String> {
+    let tree = crate::agterm::agtermctl_checked(&["tree", "--json", "--window", window])?;
+    if let Some(reason) = wire::companions_refusal(&tree, session) {
+        return Err(reason);
+    }
     let argv = wire::close_argv(window, session);
     crate::agterm::agtermctl_checked(&argv.iter().map(String::as_str).collect::<Vec<_>>()).map(|_| ())
 }

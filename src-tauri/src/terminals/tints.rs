@@ -228,7 +228,7 @@ mod tests {
     }
 
     fn row(id: &str, model: Option<&str>) -> DesiredLabel {
-        DesiredLabel { row: id.into(), label: id.into(), context: None, remote: false, model: model.map(Into::into) }
+        DesiredLabel { row: id.into(), label: id.into(), context: None, remote: false, model: model.map(Into::into), worker_of: None }
     }
 
     fn synced(name: &str, model: Option<&str>) -> DesiredLabel {
@@ -236,7 +236,7 @@ mod tests {
     }
 
     fn target(key: &str, title: Option<&str>, tint: Option<Tint>, attached_remote: bool) -> LabelTarget {
-        LabelTarget { key: key.into(), title: title.map(Into::into), context: None, budget: LabelBudget::Utf8Bytes(256), tint, tint_surfaces: TintSurfaces::IconAndName, attached_remote }
+        LabelTarget { key: key.into(), title: title.map(Into::into), context: None, budget: LabelBudget::Utf8Bytes(256), tint, tint_surfaces: TintSurfaces::IconAndName, attached_remote, parent: None }
     }
 
     fn whys(writes: &[TintWrite]) -> Vec<(&str, Option<Tint>, Why)> {

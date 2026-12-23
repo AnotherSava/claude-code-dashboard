@@ -62,6 +62,10 @@ export interface AgentSession {
   // quiet; the status underneath keeps moving and is what shows on release.
   // Stamped in Rust for local rows; a synced row carries its machine's value.
   controlled?: boolean
+  // Whether this row is a worker (a session in a git worktree of another row's
+  // checkout) drawn under its parent, which Rust has placed directly above it.
+  // A worker keeps its own status; only the indent says whose it is.
+  nested?: boolean
   // Whether this finished row has already been looked at. DONE covers both
   // halves now, so the pill reads the same either way and only its shade
   // differs. Decided entirely in Rust, by whichever machine ran the session: a

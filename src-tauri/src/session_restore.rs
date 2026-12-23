@@ -174,6 +174,8 @@ pub struct Restorable {
     /// Every record the registry collapsed into this row, which become its
     /// members.
     pub members: Vec<RecordKey>,
+    /// The speaker's working directory, for the row's `worker_of`.
+    pub cwd: String,
     pub evidence: Evidence,
 }
 
@@ -420,6 +422,7 @@ pub fn plan(
                 read: false,
                 state_entered_at: entered_at(s, status, now_ms),
                 members: s.records.clone(),
+                cwd: s.cwd.clone(),
                 evidence: Evidence::MissedStart,
             });
             continue;
@@ -441,6 +444,7 @@ pub fn plan(
             read: read || from_title == Status::Idle,
             state_entered_at: clean_since.unwrap_or_else(|| entered_at(s, status, now_ms)),
             members: s.records.clone(),
+            cwd: s.cwd.clone(),
             evidence: Evidence::TabTitle,
         });
     }
@@ -631,6 +635,9 @@ fn tick(app: &AppHandle, adapter: &dyn crate::terminals::TerminalAdapter) -> Pas
         if !state.restore_row(input, r.read, r.state_entered_at, now, persisted) {
             continue; // a hook event created it between the snapshot and here
         }
+        // Whose worker the row is, as a hook event would have stamped it, so a
+        // worktree's restored row is drawn under its main checkout's at once.
+        state.set_worker_of(&r.id, crate::worktrees::worker_of(&r.cwd, &r.id, root.as_deref()));
         // Give the reaper the pids it would otherwise never learn for this row.
         // Without them a restored row is the one thing the reaper exists to
         // prevent: a session that exits without a `SessionEnd`, stranded forever.
@@ -705,6 +712,7 @@ mod tests {
             record_age_ms: age_ms,
             records: vec![RecordKey { pid: 4_242, session_id: Some(format!("sid-{chat_id}")) }],
             newest_start_ms: Some(1_000),
+            cwd: String::new(),
         }
     }
 

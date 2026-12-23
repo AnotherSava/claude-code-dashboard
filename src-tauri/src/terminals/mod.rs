@@ -108,6 +108,7 @@ pub mod stale_check;
 /// adapter exists and answers [`TerminalAdapter::can_label`].
 pub mod labels;
 pub mod tints;
+pub mod nesting;
 /// Several adapters answering as one, for a platform where more than one terminal
 /// can host a session. Only Windows builds one, so it is compiled there and for
 /// tests.
@@ -1041,6 +1042,23 @@ pub trait TerminalAdapter: Send {
         Err("this terminal cannot tint a session".to_string())
     }
 
+    /// Whether this terminal can nest one session's sidebar row under
+    /// another's, with [`can_tint`](Self::can_tint)'s three answers and for
+    /// its reason: agterm answers from its version. A terminal that nests
+    /// reports each session's parent on [`LabelTarget::parent`].
+    fn can_nest(&self) -> Option<bool> {
+        Some(false)
+    }
+
+    /// Nest the session at `key` under the top-level session at `parent`, or
+    /// make it top-level again (`None`). Both are [`LabelTarget::key`]s this
+    /// adapter minted. **May block**, and is called only from `labels`'
+    /// worker thread.
+    fn nest_session(&self, key: &str, parent: Option<&str>) -> Result<(), String> {
+        let _ = (key, parent);
+        Err("this terminal cannot nest a session".to_string())
+    }
+
     /// Every session [`close_session`](Self::close_session) could end, with
     /// its title, or `None` when the terminal could not be asked. The line
     /// [`label_targets`](Self::label_targets) draws between the two.
@@ -1332,6 +1350,11 @@ pub struct LabelTarget {
     /// machine hosts — a `⇄` tab — read off what runs in it, which is there from
     /// the tab's first moment, unlike the badged title that names its row.
     pub attached_remote: bool,
+    /// The key of the session this one is a companion of, nested under its
+    /// row in the terminal's sidebar, or `None` for a top-level session and on
+    /// a terminal that nests nothing ([`TerminalAdapter::can_nest`]). Minted by
+    /// the terminal like [`Self::key`] and as opaque.
+    pub parent: Option<String>,
 }
 
 /// A colour a terminal tints a session's row with: agterm's seven.
