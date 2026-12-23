@@ -175,12 +175,14 @@ impl TerminalAdapter for AgtermAdapter {
         true
     }
 
+    /// A blank is written as one space ([`wire::title_to_write`]): agterm
+    /// 0.48.0 ignores an empty OSC 0 and keeps the old title.
     fn write_title(&self, landing: Option<&super::TitleLanding>, candidates: &[u32], title: &str) -> Option<super::TitleWrite> {
         let tty = match landing {
             Some(super::TitleLanding::Tty(tty)) => Some(tty.as_str()),
             _ => None,
         };
-        super::tty::write_title(tty, candidates, title, |pid| self.attached_surface(pid))
+        super::tty::write_title(tty, candidates, wire::title_to_write(title), |pid| self.attached_surface(pid))
     }
 
     /// Whether this agterm serves a `session context` verb at all.

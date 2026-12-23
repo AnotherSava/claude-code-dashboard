@@ -31,8 +31,9 @@
 //! agent, a shell beside it in a split for one, carries that pane's title and is
 //! not joined; agterm reports the primary pane's title whatever has focus. A
 //! session whose agent has exited (`LabelTarget::agent_gone`) is joined by no
-//! title, since agterm keeps a dead agent's last title on the shell left behind
-//! (`LabelTarget::join_title`).
+//! title (`LabelTarget::join_title`), since a dead agent's last title stays on
+//! the shell left behind wherever no blank reached it, as when the agent exited
+//! while the dashboard was down.
 //!
 //! **A `⇄` tab is labelled from the synced row it renders.** The claude repo's
 //! attach tab shows another machine's session here, its title the far

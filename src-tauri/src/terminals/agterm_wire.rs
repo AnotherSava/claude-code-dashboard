@@ -219,6 +219,14 @@ pub(crate) fn typing_refusal(node: &serde_json::Value, front: super::Front) -> O
     close_refusal(node)
 }
 
+/// The OSC 0 text that puts `title` on an agterm tab. A blank goes out as one
+/// space: agterm 0.48.0 keeps the old title through an empty OSC 0 but takes a
+/// space, and the sidebar then names the tab by its cwd, as a cleared title
+/// used to. A space reads as no title of ours to `terminal_title::parse_title`.
+pub(crate) fn title_to_write(title: &str) -> &str {
+    if title.is_empty() { " " } else { title }
+}
+
 /// Whether the agent has gone from the session after `/exit`: its primary pane
 /// is back at a bare shell, which a session the dashboard started `exec`s and
 /// a hand-started one returns to, or runs nothing at all, which is how
@@ -701,6 +709,12 @@ mod tests {
         assert_eq!(typing_refusal(&shell, crate::terminals::Front::No), close_refusal(&shell));
     }
     #[test]
+    fn a_blank_title_goes_out_as_a_space_and_any_other_unchanged() {
+        assert_eq!(title_to_write(""), " ", "agterm ignores an empty OSC 0");
+        assert_eq!(title_to_write("⚫ web"), "⚫ web");
+        assert!(crate::terminal_title::parse_title(title_to_write("")).is_none(), "the blank names no row");
+    }
+    #[test]
     fn a_bare_shell_or_an_exited_pane_reads_as_the_agent_gone() {
         assert!(!agent_gone(&node(serde_json::json!({}))), "the agent still running");
         assert!(agent_gone(&node(serde_json::json!({ "foreground": ["-zsh", "-i"] }))));
@@ -719,7 +733,8 @@ mod tests {
         assert_eq!((t[1].tint, t[1].attached_remote), (None, false));
     }
 
-    /// Measured on agterm 0.48.0: a tab whose agent exited keeps its last title.
+    /// A tab whose agent exited keeps its last title wherever no blank reached
+    /// it, the dashboard being down when the agent exited.
     #[test]
     fn a_target_whose_agent_exited_joins_no_row() {
         let exited = serde_json::json!({ "id": "D", "title": "⚫ web", "foreground": null });
