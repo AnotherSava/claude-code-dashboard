@@ -23,7 +23,7 @@
           "ROW ORDER is decided by `session_sort` and `group_by_host` (commands::sort_rows), applied to the display snapshot. A build you deploy defaults to `name` and the downloadable app to `recent_update`, so a re-shoot from a local deploy lists the rows alphabetically where frames taken before the sort existed show them in arrival order. Nothing in the frame claims an order, so either is a true picture; set the order deliberately rather than leaving it to the build."
         ]
       },
-      "verifiedAt": "a0a1b2c"
+      "verifiedAt": "a2e2213"
     },
     {
       "id": "hero-macos",
@@ -50,7 +50,7 @@
           "ROW ORDER is decided by `session_sort` and `group_by_host` (commands::sort_rows), applied to the display snapshot. A build you deploy defaults to `name` and the downloadable app to `recent_update`, so a re-shoot from a local deploy lists the rows alphabetically where frames taken before the sort existed show them in arrival order. Nothing in the frame claims an order, so either is a true picture; set the order deliberately rather than leaving it to the build."
         ]
       },
-      "verifiedAt": "76b44f3"
+      "verifiedAt": "a2e2213"
     },
     {
       "id": "compact-mode-windows",
@@ -71,7 +71,7 @@
           "FRAME: drawn by Add-WindowFrame, which runs the screenshot skill's `winframe.py`: everything outside the content Windows clips 2px in is drawn from DWM's own model (12px corners at 144 DPI flattened into 8 chords as Direct2D does, a 1px antialiasing ramp, a 2px border at 144 DPI), with a lighter uniform ring, rgba(146,146,146,0.69), and no shadow, chosen on 2026-09-24 so the edge reads 180 on a white page and 105 on a dark one on every side. A captured Windows border is the border mixed with the drop shadow behind it, which is why its bottom reads darker than its top; the model draws the border alone. The capture records its DPI in the PNG and the frame is sized from it. The untouched capture is committed beside it, in docs/screenshots/raw/ under the same name."
         ]
       },
-      "verifiedAt": "85e790d"
+      "verifiedAt": "a2e2213"
     },
     {
       "id": "compact-mode-macos",
@@ -95,7 +95,7 @@
           "FRAME: `dash.add_hairline` runs the screenshot skill's `hairline.py --require`, which strokes the edge in place. The capture as it stands just before that step — after the halo trim and the sRGB conversion — is committed beside the frame, in docs/screenshots/raw/ under the same name; a --probe run keeps none."
         ]
       },
-      "verifiedAt": "a0a1b2c"
+      "verifiedAt": "a2e2213"
     },
     {
       "id": "terminal-tabs-windows",
@@ -116,7 +116,7 @@
           "FRAME: drawn by Add-WindowFrame, which runs the screenshot skill's `winframe.py`: everything outside the content Windows clips 2px in is drawn from DWM's own model (12px corners at 144 DPI flattened into 8 chords as Direct2D does, a 1px antialiasing ramp, a 2px border at 144 DPI), with a lighter uniform ring, rgba(146,146,146,0.69), and no shadow, chosen on 2026-09-24 so the edge reads 180 on a white page and 105 on a dark one on every side. A captured Windows border is the border mixed with the drop shadow behind it, which is why its bottom reads darker than its top; the model draws the border alone. The capture records its DPI in the PNG and the frame is sized from it. The untouched capture is committed beside it, in docs/screenshots/raw/ under the same name. This frame is a crop: its top and left are the window's own edges with its rounded top-left corner, and its right and bottom are cuts, so the script passes -Cut right, bottom and the border runs straight along them with square corners. A maximized terminal window has no border or rounded corner, and the script refuses it before anything is written."
         ]
       },
-      "verifiedAt": "1eaa47a"
+      "verifiedAt": "a2e2213"
     },
     {
       "id": "terminal-tabs-macos",
@@ -138,7 +138,7 @@
           "Colour profile: a committed frame is sRGB. Output from `screencapture` is tagged with the display's own profile — Color LCD on this machine, a wide-gamut one — and the same colour is then stored as a less saturated number: re-tagging work-intensity-macos.png back to that profile moves its three title-bar lights from saturation 1.00 to 0.80, 0.74 and 0.72, against the 0.55 floor check-figures.py uses to recognise a macOS window by its traffic lights. Conversion to sRGB is the last step of `dash.capture_window`, but this figure is cropped out of that capture afterwards, so read the committed frame's tag back with `sips -g profile <png>` — the frame on disk predates the script and carries no profile at all."
         ]
       },
-      "verifiedAt": "61dc80e"
+      "verifiedAt": "a2e2213"
     },
     {
       "id": "dev-server-line-macos",
