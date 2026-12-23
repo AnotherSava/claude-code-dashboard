@@ -1071,7 +1071,7 @@ pub trait TerminalAdapter: Send {
     ///
     /// **May block**, and is called only from `idle_close`'s worker thread.
     fn close_targets(&self) -> Option<Vec<CloseTarget>> {
-        self.label_targets().map(|ts| ts.into_iter().map(|t| CloseTarget { key: t.key, title: t.title }).collect())
+        self.label_targets().map(|ts| ts.into_iter().map(|t| CloseTarget { title: t.join_title().map(str::to_string), key: t.key }).collect())
     }
 
     /// End the session behind `key` — the agent in it, and the tab that shows
@@ -1469,7 +1469,10 @@ pub struct CloseTarget {
     pub key: String,
     /// The session's title as the terminal reports it, which for an agent is
     /// the console title this dashboard writes, or `None` where it has none.
-    /// What joins the session to a row.
+    /// What joins the session to a row, so the default
+    /// [`TerminalAdapter::close_targets`] takes it from
+    /// [`LabelTarget::join_title`] and an exited agent's tab names none, as it
+    /// names none for the labeller.
     pub title: Option<String>,
 }
 

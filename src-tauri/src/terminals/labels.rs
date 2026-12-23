@@ -29,7 +29,10 @@
 //! between identically labelled rows is refused. A row whose title two sessions
 //! carry is refused too. On agwinterm a session whose focused pane is not the
 //! agent, a shell beside it in a split for one, carries that pane's title and is
-//! not joined; agterm reports the primary pane's title whatever has focus.
+//! not joined; agterm reports the primary pane's title whatever has focus. A
+//! session whose agent has exited (`LabelTarget::agent_gone`) is joined by no
+//! title, since agterm keeps a dead agent's last title on the shell left behind
+//! (`LabelTarget::join_title`).
 //!
 //! **A `⇄` tab is labelled from the synced row it renders.** The claude repo's
 //! attach tab shows another machine's session here, its title the far
@@ -49,7 +52,12 @@
 //! `terminal_titles` is turned off. A context on a session whose title is not ours
 //! and which this process did not write is never touched. The record of what was
 //! written is in memory only, so a context a previous process wrote on a session
-//! whose title has since stopped being ours stays until the user clears it.
+//! whose title has since stopped being ours stays until the user clears it. An
+//! exited agent's tab counts as one whose title is not ours, whatever title it
+//! still shows, so its context is withdrawn only where this process wrote it for
+//! a row that has since left: one whose agent exited while the dashboard was
+//! down keeps its context, and its tint, until the user clears them, and so does
+//! one that still shows a row another tab is live on.
 //!
 //! **Nothing here names a terminal.** Whether a terminal has a context line at
 //! all is [`super::TerminalAdapter::can_label`]; what each session shows now
