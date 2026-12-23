@@ -419,7 +419,7 @@ mod tests {
     }
 
     fn target(key: &str) -> LabelTarget {
-        LabelTarget { key: key.to_string(), title: Some("🔵 x".to_string()), context: None, budget: LabelBudget::Utf16(200), tint: None, tint_surfaces: super::super::TintSurfaces::IconAndName, attached_remote: false, parent: None }
+        LabelTarget { key: key.to_string(), title: Some("🔵 x".to_string()), context: None, budget: LabelBudget::Utf16(200), tint: None, tint_surfaces: super::super::TintSurfaces::IconAndName, attached_remote: false, parent: None, agent_gone: false }
     }
 
     fn composite(children: Vec<Fake>) -> Composite {

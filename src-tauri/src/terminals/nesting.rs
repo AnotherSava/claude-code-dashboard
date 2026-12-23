@@ -21,6 +21,8 @@
 //!
 //! A tab whose parent title is ours but names no row, as through a `/clear`'s
 //! gap between its end and its start, is left nested, since the row comes back.
+//! A parent tab whose agent has exited reads as not ours whatever title it
+//! still shows (`LabelTarget::join_title`).
 //! A move the terminal refuses (a parent in another window, a group agterm
 //! cannot take) is not asked again for the same pair while this process runs.
 //!
@@ -46,7 +48,7 @@ pub struct NestMove {
 /// nested it under; `refused` holds the `(key, parent)` pairs the terminal
 /// refused.
 pub fn plan(rows: &[DesiredLabel], targets: &[LabelTarget], nested: &HashMap<String, String>, refused: &HashSet<(String, Option<String>)>) -> Vec<NestMove> {
-    let titles: Vec<Option<&str>> = targets.iter().map(|t| t.title.as_deref()).collect();
+    let titles: Vec<Option<&str>> = targets.iter().map(LabelTarget::join_title).collect();
     let mut declined: Vec<Declined> = Vec::new();
     let claims = join(rows, &titles, &mut declined);
     let tab_of: HashMap<&str, &LabelTarget> = targets.iter().zip(&claims).filter_map(|(t, c)| match c {
@@ -143,7 +145,7 @@ mod tests {
     }
 
     fn target(key: &str, title: &str, parent: Option<&str>) -> LabelTarget {
-        LabelTarget { key: key.into(), title: Some(title.into()), context: None, budget: LabelBudget::Utf8Bytes(256), tint: None, tint_surfaces: TintSurfaces::IconAndName, attached_remote: false, parent: parent.map(Into::into) }
+        LabelTarget { key: key.into(), title: Some(title.into()), context: None, budget: LabelBudget::Utf8Bytes(256), tint: None, tint_surfaces: TintSurfaces::IconAndName, attached_remote: false, parent: parent.map(Into::into), agent_gone: false }
     }
 
     fn moves(m: &[NestMove]) -> Vec<(&str, Option<&str>)> {
@@ -185,6 +187,15 @@ mod tests {
         let clear_gap = [target("W/P", "🟢 web", None), target("W/C", "✋ web-fix", Some("W/P"))];
         assert!(plan(&rows, &clear_gap, &nested, &HashSet::new()).is_empty(), "our title naming no row is a /clear's gap");
         assert!(plan(&rows, &shell, &HashMap::new(), &HashSet::new()).is_empty(), "nor is a tab this process did not nest moved");
+    }
+
+    #[test]
+    fn a_parent_tab_whose_agent_exited_is_no_longer_ours_whatever_its_title() {
+        let rows = [row("web-fix", Some("web"))];
+        let nested = HashMap::from([("W/C".to_string(), "W/P".to_string())]);
+        let exited = LabelTarget { agent_gone: true, ..target("W/P", "⚫ web", None) };
+        let targets = [exited, target("W/C", "✋ web-fix", Some("W/P"))];
+        assert_eq!(moves(&plan(&rows, &targets, &nested, &HashSet::new())), [("W/C", None)], "agterm keeps the last title through the blank");
     }
 
     #[test]

@@ -636,7 +636,7 @@ impl Claim<'_> {
 /// what this process placed, by key.
 pub fn plan(rows: &[DesiredLabel], targets: &[LabelTarget], written: &HashMap<String, Placed>) -> Plan {
     let mut out = Plan::default();
-    let titles: Vec<Option<&str>> = targets.iter().map(|t| t.title.as_deref()).collect();
+    let titles: Vec<Option<&str>> = targets.iter().map(LabelTarget::join_title).collect();
     let claims = join(rows, &titles, &mut out.declined);
 
     for (t, claim) in targets.iter().zip(&claims) {
@@ -742,7 +742,7 @@ mod tests {
 
     /// A session titled `title`, showing `context`.
     fn target(key: &str, title: Option<&str>, context: Option<&str>) -> LabelTarget {
-        LabelTarget { key: key.into(), title: title.map(Into::into), context: context.map(Into::into), budget: LabelBudget::Utf16(BUDGET), tint: None, tint_surfaces: crate::terminals::TintSurfaces::NameOnly, attached_remote: false, parent: None }
+        LabelTarget { key: key.into(), title: title.map(Into::into), context: context.map(Into::into), budget: LabelBudget::Utf16(BUDGET), tint: None, tint_surfaces: crate::terminals::TintSurfaces::NameOnly, attached_remote: false, parent: None, agent_gone: false }
     }
 
     fn write(row: &str, key: &str, text: &str, replaced: Option<&str>) -> PlannedWrite {

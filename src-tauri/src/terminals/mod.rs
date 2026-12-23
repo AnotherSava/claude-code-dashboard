@@ -1355,6 +1355,22 @@ pub struct LabelTarget {
     /// a terminal that nests nothing ([`TerminalAdapter::can_nest`]). Minted by
     /// the terminal like [`Self::key`] and as opaque.
     pub parent: Option<String>,
+    /// Whether the session's agent has exited, leaving a bare shell or nothing
+    /// in front of its primary pane, so a title still on it is a dead agent's.
+    /// agterm keeps a tab's last title through the empty OSC 0 that
+    /// `terminal_title::sync` writes when a row is removed, so without this a
+    /// shell left in an agent's tab would still name its row. `false` on a
+    /// terminal whose blank clears the title.
+    pub agent_gone: bool,
+}
+
+impl LabelTarget {
+    /// The title that joins this session to a row: [`Self::title`], or `None`
+    /// where the agent is gone ([`Self::agent_gone`]), so the tab reads as one
+    /// this dashboard did not title.
+    pub fn join_title(&self) -> Option<&str> {
+        self.title.as_deref().filter(|_| !self.agent_gone)
+    }
 }
 
 /// A colour a terminal tints a session's row with: agterm's seven.

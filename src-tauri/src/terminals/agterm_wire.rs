@@ -101,7 +101,9 @@ fn at_least(version: &str, since: (u32, u32, u32)) -> bool {
 /// `tint` is read from the tree's `tint` and `tintOn` ([`Tint::from_node`]),
 /// and `attached_remote` from what runs in the session ([`attached_name`]).
 /// `parent` is the tree's `parent`, on a companion only, keyed like the
-/// session's own key, since a companion shares its parent's window.
+/// session's own key, since a companion shares its parent's window, and
+/// `agent_gone` is [`agent_gone`] of the session's node where the tree reports
+/// a `foreground` at all, so a tree that does not say leaves every tab joinable.
 pub(crate) fn targets_from(window: &str, sessions: &[serde_json::Value]) -> Vec<LabelTarget> {
     sessions
         .iter()
@@ -116,6 +118,7 @@ pub(crate) fn targets_from(window: &str, sessions: &[serde_json::Value]) -> Vec<
                 tint_surfaces: TintSurfaces::IconAndName,
                 attached_remote: attached_name(s).is_some(),
                 parent: s.get("parent").and_then(serde_json::Value::as_str).map(|p| format!("{window}/{p}")),
+                agent_gone: s.get("foreground").is_some() && agent_gone(s),
             })
         })
         .collect()
@@ -712,6 +715,17 @@ mod tests {
         let t = targets_from("W", &[attach, local]);
         assert_eq!((t[0].tint, t[0].attached_remote), (Some(Tint { colour: TintColour::Gray, on: TintOn::IconAndName }), true));
         assert_eq!((t[1].tint, t[1].attached_remote), (None, false));
+    }
+
+    /// Measured on agterm 0.48.0: a tab whose agent exited keeps its last title.
+    #[test]
+    fn a_target_whose_agent_exited_joins_no_row() {
+        let exited = serde_json::json!({ "id": "D", "title": "⚫ web", "foreground": null });
+        let shell = serde_json::json!({ "id": "S", "title": "⚫ web", "foreground": ["-zsh"] });
+        let live = serde_json::json!({ "id": "L", "title": "🔵 web", "foreground": ["claude"] });
+        let unsaid = serde_json::json!({ "id": "U", "title": "🔵 web" });
+        let t = targets_from("W", &[exited, shell, live, unsaid]);
+        assert_eq!(t.iter().map(LabelTarget::join_title).collect::<Vec<_>>(), [None, None, Some("🔵 web"), Some("🔵 web")]);
     }
 
     /// The tree reports `parent` on a companion only.

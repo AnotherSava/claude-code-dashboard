@@ -115,7 +115,7 @@ pub struct TintWrite {
 /// rule. Pure. `written` maps each key this process last tinted to the row it
 /// tinted it for and the tint it wrote.
 pub fn plan(rows: &[DesiredLabel], targets: &[LabelTarget], tints: &TabTints, default: &DefaultModel, written: &HashMap<String, (String, Tint)>) -> Vec<TintWrite> {
-    let titles: Vec<Option<&str>> = targets.iter().map(|t| t.title.as_deref()).collect();
+    let titles: Vec<Option<&str>> = targets.iter().map(LabelTarget::join_title).collect();
     let mut declined: Vec<Declined> = Vec::new();
     let claims = join(rows, &titles, &mut declined);
     let mut out = Vec::new();
@@ -236,7 +236,7 @@ mod tests {
     }
 
     fn target(key: &str, title: Option<&str>, tint: Option<Tint>, attached_remote: bool) -> LabelTarget {
-        LabelTarget { key: key.into(), title: title.map(Into::into), context: None, budget: LabelBudget::Utf8Bytes(256), tint, tint_surfaces: TintSurfaces::IconAndName, attached_remote, parent: None }
+        LabelTarget { key: key.into(), title: title.map(Into::into), context: None, budget: LabelBudget::Utf8Bytes(256), tint, tint_surfaces: TintSurfaces::IconAndName, attached_remote, parent: None, agent_gone: false }
     }
 
     fn whys(writes: &[TintWrite]) -> Vec<(&str, Option<Tint>, Why)> {
