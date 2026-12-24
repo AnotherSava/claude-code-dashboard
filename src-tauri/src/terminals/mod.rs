@@ -1357,10 +1357,10 @@ pub struct LabelTarget {
     pub parent: Option<String>,
     /// Whether the session's agent has exited, leaving a bare shell or nothing
     /// in front of its primary pane, so a title still on it is a dead agent's.
-    /// agterm keeps a tab's last title through the empty OSC 0 that
-    /// `terminal_title::sync` writes when a row is removed, so without this a
-    /// shell left in an agent's tab would still name its row. `false` on a
-    /// terminal whose blank clears the title.
+    /// A tab keeps its exited agent's last title wherever no blank from
+    /// `terminal_title::sync` reached it, as when the agent exited while the
+    /// dashboard was down, so without this a shell left in an agent's tab would
+    /// still name its row. `false` on a terminal that does not report it.
     pub agent_gone: bool,
 }
 

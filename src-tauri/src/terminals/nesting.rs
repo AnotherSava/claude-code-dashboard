@@ -195,7 +195,7 @@ mod tests {
         let nested = HashMap::from([("W/C".to_string(), "W/P".to_string())]);
         let exited = LabelTarget { agent_gone: true, ..target("W/P", "⚫ web", None) };
         let targets = [exited, target("W/C", "✋ web-fix", Some("W/P"))];
-        assert_eq!(moves(&plan(&rows, &targets, &nested, &HashSet::new())), [("W/C", None)], "agterm keeps the last title through the blank");
+        assert_eq!(moves(&plan(&rows, &targets, &nested, &HashSet::new())), [("W/C", None)], "a tab no blank reached keeps its exited agent's last title");
     }
 
     #[test]
