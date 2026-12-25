@@ -196,22 +196,32 @@ struct SessionOpenRequest {
     dir: String,
 }
 
-/// Open a session for a local project because its user asked, from the local
-/// picker bound in agterm (`integrations/pick-local-session.py`). The start
-/// itself is [`session_launcher::open_and_wait`], the sequence a relayed
-/// message's start runs, so the placement in the project's last workspace and
-/// the guard against two agents in one folder are the same for both.
+/// Open a session for a local project in the directory the caller names: the
+/// local picker bound in agterm (`integrations/pick-local-session.py`), or an
+/// agent's helper such as `peer_relay.py open`. The start itself is
+/// [`session_launcher::open_and_wait`], the sequence a relayed message's start
+/// runs, so the placement in the project's last workspace and the guard
+/// against two agents in one folder are the same for both.
+///
+/// The caller is judged first by [`crate::caller::called_from_claude`]: one
+/// running under a Claude Code process, or one that cannot be judged, is a
+/// [`session_launcher::Opener::Session`] and is refused `start_untrusted_directory`
+/// or `start_untrusted_repository` for a folder Claude Code would stop at its trust
+/// prompt, the detail naming the folder to trust; the picker, run with no
+/// session above it, opens such a folder at the prompt.
 ///
 /// Answers `outcome` of `started`, `running` (a session was already there, so
-/// the picker raises its tab) or `refused` with the refusal's `reason`. Loopback
-/// `Host` required: it starts a process.
+/// the picker raises its tab) or `refused` with the refusal's `reason`. A
+/// `started` carries reason `start_not_ready` where the session had not
+/// registered within the start window, and none otherwise. Loopback `Host`
+/// required: it starts a process.
 ///
 /// A started session the terminal hosts with no tab of its own (Windows' tmux
 /// launch) gets one through [`attach_started`] before the answer is returned,
 /// so the answer waits on that adapter call. That tab opens in the background
 /// even though this route asks for a selected session, since `attach_hosted`
 /// never selects.
-async fn post_session_open(State(app): State<AppHandle>, headers: HeaderMap, Json(req): Json<SessionOpenRequest>) -> Response {
+async fn post_session_open(State(app): State<AppHandle>, ConnectInfo(conn): ConnectInfo<crate::caller::LoopbackConn>, headers: HeaderMap, Json(req): Json<SessionOpenRequest>) -> Response {
     if let Some(detail) = csrf_refusal(&headers, true) {
         return csrf_refused(detail).into_response();
     }
@@ -221,19 +231,42 @@ async fn post_session_open(State(app): State<AppHandle>, headers: HeaderMap, Jso
     };
     let cfg = cfg.snapshot();
     let dir = std::path::PathBuf::from(req.dir.trim());
-    let (project, result) = session_launcher::open_and_wait(&dir, cfg.projects_root.as_deref(), &registry, &guard, crate::terminals::for_platform(&app), now_ms()).await;
-    let (status, outcome, reason, detail) = match &result {
-        session_launcher::StartResult::Refused(r) => (StatusCode::CONFLICT, "refused", r.slug(), r.detail()),
-        session_launcher::StartResult::Settled { inbox: crate::session_registry::InboxLookup::Unreadable, started: false, .. } => (StatusCode::CONFLICT, "refused", "registry_unreadable", "Claude Code's session list could not be read, so a running session there cannot be ruled out"),
-        session_launcher::StartResult::Settled { started: false, .. } => (StatusCode::OK, "running", "", "a session is already running in that folder"),
-        session_launcher::StartResult::Settled { inbox: crate::session_registry::InboxLookup::NotFound, started: true, .. } => (StatusCode::OK, "started", "", "started; it has not registered yet"),
-        session_launcher::StartResult::Settled { started: true, .. } => (StatusCode::OK, "started", "", "started"),
+    // A caller that cannot be judged is taken for a session: wrongly refusing
+    // the picker costs one `claude` run by hand, while wrongly waiving the check
+    // for an agent leaves a session stopped at a prompt nobody is at.
+    let judged = tokio::task::spawn_blocking(move || crate::caller::called_from_claude(conn)).await.unwrap_or_else(|e| Err(crate::caller::CallerRefusal::Unresolved(format!("the caller check did not finish: {e}"))));
+    let opener = match &judged {
+        Ok(false) => session_launcher::Opener::Person,
+        Ok(true) => session_launcher::Opener::Session,
+        Err(why) => {
+            tracing::warn!(reason = why.slug(), error = %why.detail(), "the session open's caller could not be judged; holding it to the trust check");
+            session_launcher::Opener::Session
+        }
     };
-    tracing::info!(chat_id = %project, decision = "session_open", outcome, reason, dir = %dir.display(), "local session open requested");
+    let (project, result) = session_launcher::open_and_wait(&dir, opener, cfg.projects_root.as_deref(), &registry, &guard, crate::terminals::for_platform(&app), now_ms()).await;
+    let (status, outcome, reason, detail) = match &result {
+        session_launcher::StartResult::Refused(r @ (session_launcher::StartRefusal::UntrustedDirectory | session_launcher::StartRefusal::UntrustedRepository)) => {
+            (StatusCode::CONFLICT, "refused", r.slug(), format!("{}; opening Claude Code in {} once and accepting its trust prompt clears it", r.detail(), session_launcher::trust_root(&dir).display()))
+        }
+        session_launcher::StartResult::Refused(r) => (StatusCode::CONFLICT, "refused", r.slug(), r.detail().to_string()),
+        session_launcher::StartResult::Settled { inbox: crate::session_registry::InboxLookup::Unreadable, started: false, .. } => (StatusCode::CONFLICT, "refused", "registry_unreadable", "Claude Code's session list could not be read, so a running session there cannot be ruled out".to_string()),
+        session_launcher::StartResult::Settled { started: false, .. } => (StatusCode::OK, "running", "", "a session is already running in that folder".to_string()),
+        // Still a start: the session exists and the start claim is held, so a
+        // resend is refused `start_already_running` rather than opening a second
+        // one. The reason is what lets a caller tell it from a registered start.
+        session_launcher::StartResult::Settled { inbox: crate::session_registry::InboxLookup::NotFound, started: true, .. } => (
+            StatusCode::OK,
+            "started",
+            "start_not_ready",
+            "a session was started and had not registered within the start window; it may be slow, or stopped at a prompt in its terminal (sign-in, onboarding)".to_string(),
+        ),
+        session_launcher::StartResult::Settled { started: true, .. } => (StatusCode::OK, "started", "", "started".to_string()),
+    };
+    tracing::info!(chat_id = %project, decision = "session_open", outcome, reason, ?opener, dir = %dir.display(), "local session open requested");
     if let session_launcher::StartResult::Settled { started: true, hosted_name: Some(name), .. } = result {
         attach_started(&app, &project, name).await;
     }
-    answer(status, outcome, &project, reason, detail)
+    answer(status, outcome, &project, reason, &detail)
 }
 
 #[derive(Deserialize)]

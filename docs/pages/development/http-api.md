@@ -345,7 +345,7 @@ The `start_*` refusals, each certain about the moment it was made. Several descr
 |---|---|---|
 | `start_unattested` | `403` | the sending device has no `sync.peer_identity` binding on the peer, so its name is only claimed |
 | `start_ambiguous_project` | `409` | more than one existing directory derives the project id, so it does not say which to start in |
-| `start_no_directory` | — | never answered on this route; the local picker's [`POST /api/session/open`](#post-apisessionopen) answers it as `409` when the folder it named does not exist |
+| `start_no_directory` | — | never answered on this route; [`POST /api/session/open`](#post-apisessionopen) answers it as `409` when the folder it named does not exist |
 | `start_untrusted_directory` | `503` | the folder is in no git repository and neither it nor any folder above it is trusted in Claude Code, so a session would stop at a prompt nobody can answer |
 | `start_untrusted_repository` | `503` | the folder is in a git repository, a worktree included, whose main checkout is not trusted in Claude Code; Claude Code reads a repository's trust from its main checkout alone |
 | `start_already_running` | `409` | a start for this project is already in flight |
@@ -454,7 +454,7 @@ Logged as `decision = "project_rename"` under each new id, with `from` naming th
 
 ## `POST /api/session/open`
 
-Opens a Claude session for a local project because its user asked for one, from the local picker (`integrations/pick-local-session.py`). The start runs the same sequence as a [start for a relayed message](#starting-a-session-that-is-not-running): the session opens in the agterm workspace the project's agent was last seen in, and a fresh read of Claude Code's session list makes sure the folder has no session already. It differs in three ways, since the person asking is at the machine: the folder is named rather than resolved from an id, Claude Code's trust prompt is left for them to answer, and the new session is selected rather than started in the background.
+Opens a Claude session for a local project in the folder the caller names: the local picker (`integrations/pick-local-session.py`) when its user asks for one, or an agent on this machine. The start runs the same sequence as a [start for a relayed message](#starting-a-session-that-is-not-running): the session opens in the agterm workspace the project's agent was last seen in, and a fresh read of Claude Code's session list makes sure the folder has no session already. It differs in two ways: the folder is named rather than resolved from an id, and the new session is selected rather than started in the background. When the caller runs under a Claude Code session, such as an agent, or cannot be told apart from one, the folder must be one Claude Code trusts, by the rule a relayed start applies: `start_untrusted_directory` and `start_untrusted_repository` are refused, with a `detail` naming the folder to trust, the repository's main checkout or the folder itself. The picker, run with no session above it, is left Claude Code's trust prompt to answer, since the person who chose the folder is in front of the new tab.
 
 ```json
 { "dir": "/Users/you/Projects/my-app" }
@@ -464,7 +464,7 @@ On Windows the session starts detached in the remote-session holder's tmux serve
 
 | Status | `outcome` | Meaning |
 |---     |---        |---      |
-| `200`  | `started` | a session was started; `detail` says whether it has registered yet |
+| `200`  | `started` | a session was started; `reason` is `start_not_ready` when it had not registered within the start window, so it may be slow or stopped at a prompt, and empty otherwise |
 | `200`  | `running` | a session is already running in that folder, so nothing was started |
 | `409`  | `refused` | `reason` is the start refusal's slug, such as `start_no_directory` or `start_already_running`, or `registry_unreadable` when Claude Code's session list could not be read, so a running session there cannot be ruled out |
 

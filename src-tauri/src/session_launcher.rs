@@ -224,6 +224,59 @@ fn trust_of(dir: &Path, trusted: &std::collections::HashSet<String>) -> (bool, b
     }
 }
 
+/// The refusal for a folder by [`trust_of`]'s answer: none where Claude Code
+/// trusts it, else the repository or the directory to trust. The one rule
+/// [`resolve_dir`] and [`trust_refusal`] both apply.
+fn trust_verdict(trusted: bool, in_repository: bool) -> Result<(), StartRefusal> {
+    match (trusted, in_repository) {
+        (true, _) => Ok(()),
+        (false, true) => Err(StartRefusal::UntrustedRepository),
+        (false, false) => Err(StartRefusal::UntrustedDirectory),
+    }
+}
+
+/// Whether Claude Code would open `dir` without its trust prompt, for a caller
+/// that names the directory itself rather than resolving it from an id. An
+/// unreadable index refuses as an untrusted directory, as in [`resolve_dir`].
+fn trust_refusal(index: Option<&serde_json::Value>, dir: &Path) -> Result<(), StartRefusal> {
+    let index = index.ok_or(StartRefusal::UntrustedDirectory)?;
+    let trusted = index.get("projects").and_then(|p| p.as_object()).map(trusted_keys).unwrap_or_default();
+    let (trusted, in_repository) = trust_of(dir, &trusted);
+    trust_verdict(trusted, in_repository)
+}
+
+/// The folder whose trust Claude Code reads for `dir`: the main checkout of its
+/// repository, else the folder itself, the nearest of the ancestors any of
+/// which would do. What a trust refusal names as the folder to trust.
+pub fn trust_root(dir: &Path) -> PathBuf {
+    trust_scope(dir).unwrap_or_else(|| dir.to_path_buf())
+}
+
+/// Who asked [`open_and_wait`] for a session, which decides whether the trust
+/// prompt is checked.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Opener {
+    /// A process with no Claude Code session above it: the local picker, run
+    /// from a terminal chord by the user, who is in front of the new tab and
+    /// can answer the trust prompt, so a never-trusted folder still opens.
+    Person,
+    /// A process under a Claude Code session, such as an agent running
+    /// `peer_relay.py open`, or a caller whose process could not be judged.
+    /// Nobody is at the prompt, and on Windows the session starts detached in
+    /// tmux with a background tab at most, so a session stopped there never
+    /// registers.
+    Session,
+}
+
+/// [`trust_refusal`] for an [`open_and_wait`] caller: applied to a
+/// [`Opener::Session`] and waived for a [`Opener::Person`].
+fn open_trust_check(opener: Opener, index: Option<&serde_json::Value>, dir: &Path) -> Result<(), StartRefusal> {
+    match opener {
+        Opener::Person => Ok(()),
+        Opener::Session => trust_refusal(index, dir),
+    }
+}
+
 /// Claude Code's `~/.claude.json`, parsed, or `None` when it could not be read.
 ///
 /// Its own function because every caller needs the same bytes and they need the
@@ -371,9 +424,7 @@ fn resolve_dir(index: Option<&serde_json::Value>, project: &str, projects_root: 
     let index = index.ok_or(StartRefusal::UntrustedDirectory)?;
     match candidates_in(index, project, projects_root).as_slice() {
         [] => Err(StartRefusal::NoSuchProject),
-        [one] if one.trusted => Ok(PathBuf::from(&one.dir)),
-        [one] if one.in_repository => Err(StartRefusal::UntrustedRepository),
-        [_] => Err(StartRefusal::UntrustedDirectory),
+        [one] => trust_verdict(one.trusted, one.in_repository).map(|()| PathBuf::from(&one.dir)),
         _ => Err(StartRefusal::AmbiguousProject),
     }
 }
@@ -481,17 +532,19 @@ pub async fn start_resolved_and_wait(
     }
 }
 
-/// Open a session for the project in `dir` because the user asked for one
-/// here, from the local picker (`integrations/pick-local-session.py`), and
-/// wait for it as [`start_and_wait`] does.
+/// Open a session for the project in `dir` for a caller on this machine, the
+/// local picker (`integrations/pick-local-session.py`) or an agent's helper,
+/// and wait for it as [`start_and_wait`] does.
 ///
-/// The directory comes from the user rather than from an id, so nothing is
-/// resolved, and Claude Code's trust prompt is not checked, since they are in
-/// front of it to answer. The session is selected rather than started in the background,
-/// since it is the thing they asked to see. A project already running answers
-/// `Settled { started: false }`, which the picker answers by raising its tab.
+/// The directory comes from the caller rather than from an id, so nothing is
+/// resolved. Whether Claude Code's trust prompt is checked depends on who
+/// asked ([`Opener`], [`open_trust_check`]). The session is selected rather
+/// than started in the background, since it is the thing they asked to see. A
+/// project already running answers `Settled { started: false }`, which the
+/// picker answers by raising its tab.
 pub async fn open_and_wait(
     dir: &Path,
+    opener: Opener,
     projects_root: Option<&str>,
     registry: &crate::session_registry::SessionRegistry,
     guard: &StartGuard,
@@ -501,6 +554,11 @@ pub async fn open_and_wait(
     let project = derive_chat_id(Some(&dir.to_string_lossy()), projects_root);
     if !dir.is_absolute() || !dir.is_dir() {
         return (project, StartResult::Refused(StartRefusal::NoSuchDirectory));
+    }
+    // Before the launcher, as in `check_startable`: a refusal about the folder
+    // is the caller's to act on, a missing launcher is this machine's.
+    if let Err(refusal) = open_trust_check(opener, claude_project_index().as_ref(), dir) {
+        return (project, StartResult::Refused(refusal));
     }
     let launcher = match usable_launcher(launcher) {
         Ok(launcher) => launcher,
@@ -735,6 +793,38 @@ mod tests {
         let index = index_of(&[(&t.0.to_string_lossy(), true), (&t.path("plain"), false), (&t.path("repo/sub"), true)]);
         assert_eq!(resolve_dir(Some(&index), "plain", None), Ok(PathBuf::from(t.path("plain"))));
         assert_eq!(resolve_dir(Some(&index), "sub", None), Err(StartRefusal::UntrustedRepository), "a subfolder's own flag does not trust the repository it is in");
+    }
+
+    /// A folder named directly is held to the same rule: a repository of its
+    /// own under a trusted parent is refused by that repository, which is the
+    /// folder to trust, while a trusted folder and a worktree of a trusted
+    /// checkout still open.
+    #[test]
+    fn a_named_folder_is_refused_by_the_rule_a_resolved_one_is() {
+        let t = Tree::new("named", &["parent/nested/.git", "parent/plain", "untrusted-parent"]);
+        worktree(&t, "main", "untrusted-parent/wt");
+        let index = index_of(&[(&t.path("parent"), true), (&t.path("main"), true)]);
+        let nested = PathBuf::from(t.path("parent/nested"));
+        assert_eq!(trust_refusal(Some(&index), &nested), Err(StartRefusal::UntrustedRepository));
+        assert_eq!(trust_root(&nested), nested, "the nested repository is its own root");
+        assert_eq!(trust_refusal(Some(&index), Path::new(&t.path("parent/plain"))), Ok(()));
+        assert_eq!(trust_refusal(Some(&index), Path::new(&t.path("parent"))), Ok(()));
+        assert_eq!(trust_refusal(Some(&index), Path::new(&t.path("untrusted-parent/wt"))), Ok(()));
+        assert_eq!(trust_refusal(Some(&index), Path::new(&t.path("untrusted-parent"))), Err(StartRefusal::UntrustedDirectory));
+        assert_eq!(trust_refusal(None, Path::new(&t.path("parent"))), Err(StartRefusal::UntrustedDirectory), "an unreadable index refuses");
+    }
+
+    /// The person at the picker answers the trust prompt themselves, so their
+    /// open of a never-trusted folder goes ahead while a session's is refused.
+    #[test]
+    fn only_a_session_caller_is_held_to_the_trust_rule() {
+        let t = Tree::new("opener", &["parent/nested/.git", "parent/plain"]);
+        let index = index_of(&[(&t.path("parent"), true)]);
+        let nested = PathBuf::from(t.path("parent/nested"));
+        assert_eq!(open_trust_check(Opener::Person, Some(&index), &nested), Ok(()));
+        assert_eq!(open_trust_check(Opener::Person, None, &nested), Ok(()), "an unreadable index does not stop the person");
+        assert_eq!(open_trust_check(Opener::Session, Some(&index), &nested), Err(StartRefusal::UntrustedRepository));
+        assert_eq!(open_trust_check(Opener::Session, Some(&index), Path::new(&t.path("parent/plain"))), Ok(()));
     }
 
     /// Nothing deriving the id, and the id only deriving from a directory gone

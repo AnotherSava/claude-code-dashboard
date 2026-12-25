@@ -246,10 +246,7 @@ pub fn claude_ancestor(table: &[Proc], pid: u32, created: Option<CreatedAt>) -> 
 /// `session_of` asks the registry about a Claude Code pid, and `member_row`
 /// asks the dashboard's membership store which row a pid is a member of.
 pub fn identify(owners: &[u32], table: &[Proc], created: Option<CreatedAt>, session_of: &mut dyn FnMut(u32) -> CallerLookup, member_row: &dyn Fn(u32) -> Option<String>) -> Result<(u32, CallerSession), CallerRefusal> {
-    if owners.is_empty() {
-        return Err(CallerRefusal::Unresolved("no process on this machine owns the client end of the connection".into()));
-    }
-    let ancestors: Vec<Option<u32>> = owners.iter().map(|&p| claude_ancestor(table, p, created)).collect();
+    let ancestors = owner_ancestors(owners, table, created)?;
     if ancestors.iter().all(Option::is_none) {
         return Err(CallerRefusal::NotInSession);
     }
@@ -271,10 +268,28 @@ pub fn identify(owners: &[u32], table: &[Proc], created: Option<CreatedAt>, sess
     }
 }
 
-/// Name the session that made a loopback request. Blocking: it reads the
-/// process table and, on macOS, runs `lsof`, so it is called off the async
-/// workers.
-pub fn resolve(app: &AppHandle, conn: LoopbackConn, now: i64) -> Result<ResolvedSender, CallerRefusal> {
+/// Each owner's nearest live Claude Code ancestor by [`claude_ancestor`], in
+/// owner order, or `Unresolved` where no process owns the client end. What
+/// both [`identify`] and [`under_claude`] judge a caller from.
+fn owner_ancestors(owners: &[u32], table: &[Proc], created: Option<CreatedAt>) -> Result<Vec<Option<u32>>, CallerRefusal> {
+    if owners.is_empty() {
+        return Err(CallerRefusal::Unresolved("no process on this machine owns the client end of the connection".into()));
+    }
+    Ok(owners.iter().map(|&p| claude_ancestor(table, p, created)).collect())
+}
+
+/// Whether any process owning the connection's client end runs under a live
+/// Claude Code process. A weaker question than [`identify`]'s: it names no
+/// session and asks no registry, so a headless `claude -p` counts.
+pub fn under_claude(owners: &[u32], table: &[Proc], created: Option<CreatedAt>) -> Result<bool, CallerRefusal> {
+    Ok(owner_ancestors(owners, table, created)?.iter().any(Option::is_some))
+}
+
+/// The processes owning the client end of a loopback request, and the process
+/// table they are judged against. Blocking: it reads both tables and, on
+/// macOS, runs `lsof`. The one prelude [`resolve`] and [`called_from_claude`]
+/// share.
+fn connection_owners(conn: LoopbackConn) -> Result<(Vec<u32>, Vec<Proc>), CallerRefusal> {
     if !conn.peer.ip().is_loopback() {
         return Err(CallerRefusal::NotLoopback);
     }
@@ -282,6 +297,20 @@ pub fn resolve(app: &AppHandle, conn: LoopbackConn, now: i64) -> Result<Resolved
     let conns = connections(conn.peer, server).map_err(CallerRefusal::Unresolved)?;
     let owners = owners(&conns, conn.peer, server, std::process::id());
     let table = liveness::process_table().ok_or_else(|| CallerRefusal::Unresolved("the process table could not be read".into()))?;
+    Ok((owners, table))
+}
+
+/// [`under_claude`] for a loopback request. Blocking, like [`resolve`].
+pub fn called_from_claude(conn: LoopbackConn) -> Result<bool, CallerRefusal> {
+    let (owners, table) = connection_owners(conn)?;
+    under_claude(&owners, &table, link_check())
+}
+
+/// Name the session that made a loopback request. Blocking: it reads the
+/// process table and, on macOS, runs `lsof`, so it is called off the async
+/// workers.
+pub fn resolve(app: &AppHandle, conn: LoopbackConn, now: i64) -> Result<ResolvedSender, CallerRefusal> {
+    let (owners, table) = connection_owners(conn)?;
 
     let (Some(registry), Some(chat_ids), Some(members), Some(cfg)) = (
         app.try_state::<crate::session_registry::SessionRegistry>(),
@@ -453,6 +482,16 @@ mod tests {
             Conn { local: client, remote: server, pid: 30 },
         ];
         assert_eq!(owners(&conns, client, server, 999), vec![30]);
+    }
+
+    /// An agent's helper is under a session, the picker run from a terminal
+    /// is not, and one session-owned owner among several is enough.
+    #[test]
+    fn under_claude_asks_only_whether_a_session_is_above_the_caller() {
+        assert_eq!(under_claude(&[30], &table(), None), Ok(true));
+        assert_eq!(under_claude(&[40], &table(), None), Ok(false));
+        assert_eq!(under_claude(&[40, 60], &table(), None), Ok(true));
+        assert!(under_claude(&[], &table(), None).is_err());
     }
 
     #[test]

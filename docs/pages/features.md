@@ -99,7 +99,7 @@ On macOS with agterm, and on Windows. On by default; see [Settings](settings#beh
 
 ## Open a project from agterm
 
-On a Mac with agterm you can bind a chord to a picker of your projects: the folders under `~/Projects`, at most two levels down, that are git repositories and have a `.claude` folder in them. Any other folder can still be opened by typing its path. Pick one and its session opens in the agterm workspace it was in last time, or if it's already running, its tab comes to the front. To set it up, add a line like this to agterm's `keymap.conf`, with `/path/to/claude-code-dashboard` replaced by where your clone is:
+On a Mac with agterm you can bind a chord to a picker of your projects: the folders under `~/Projects`, at most two levels down, that are git repositories and have a `.claude` folder in them. Any other folder can still be opened by typing its path. Pick one and its session opens in the agterm workspace it was in last time, or if it's already running, its tab comes to the front. A folder Claude Code hasn't been trusted in opens at its trust question for you to answer. To set it up, add a line like this to agterm's `keymap.conf`, with `/path/to/claude-code-dashboard` replaced by where your clone is:
 
 ```
 command "Local session"  cmd+shift+o  /usr/bin/env python3 /path/to/claude-code-dashboard/integrations/pick-local-session.py
