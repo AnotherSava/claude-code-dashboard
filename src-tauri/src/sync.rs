@@ -825,83 +825,109 @@ async fn post_attach(State(app): State<AppHandle>, ConnectInfo(peer): ConnectInf
     StatusCode::OK
 }
 
-/// Who [`offer_tab`] asks to open the tab.
+/// Who [`offer_tab`] and [`offer_started_tab`] ask to open the tab.
 pub enum TabRecipients {
     /// The device a relayed message came from, whose agent sent it.
     Device(String),
-    /// Every peer this machine has heard from, for a sender on this machine
-    /// that a terminal on another machine is watching: the holder records the
-    /// machine a client sits at (`mac`), which names no sync device.
+    /// Every peer this machine has heard from, for a session on this machine
+    /// that a terminal on another machine is watching — a local `SendMessage`'s
+    /// sender, or the `requester_dir` session a `POST /api/session/open` start
+    /// came from: the holder records the machine a client sits at (`mac`),
+    /// which names no sync device.
     EveryPeer,
+}
+
+/// The holder session running in `dir`, asked of this platform's terminal off
+/// the async runtime, since every lookup spawns `wsl.exe`. `None` where no
+/// terminal here reports hosted sessions.
+async fn hosted_session(app: &AppHandle, dir: String) -> Option<Result<Option<crate::terminals::HostedSession>, String>> {
+    let adapter = crate::terminals::for_platform(app).filter(|a| a.can_report_hosted())?;
+    Some(tokio::task::spawn_blocking(move || adapter.hosted_session_of(&dir)).await.unwrap_or_else(|e| Err(format!("the lookup task did not finish: {e}"))))
+}
+
+/// Whether the session in `dir` is a holder session a terminal on another
+/// machine is attached to, which says its user is at that machine: the test
+/// [`offer_tab`] puts a local `SendMessage`'s sender to, and
+/// `http_server::place_started_tab` the session that asked for a start. `None`
+/// where no terminal here reports hosted sessions.
+pub(crate) async fn watched_elsewhere(app: &AppHandle, dir: String) -> Option<Result<bool, String>> {
+    Some(hosted_session(app, dir).await?.map(|h| h.is_some_and(|h| h.watched_elsewhere)))
 }
 
 /// Ask a peer to open a tab on the session in `cwd`, row `chat_id`, where it is
 /// a session the remote-session holder here runs and no terminal on another
 /// machine is attached to it, so the user of the agent that messaged it can read
 /// and answer it there. With `sender_cwd`, the session a local `SendMessage`
-/// came from must itself be a holder session another machine watches, which is
-/// what says its user is over there. The peer opens nothing where a tab of its
-/// own already attaches.
+/// came from must itself be a holder session another machine watches
+/// ([`watched_elsewhere`]), which is what says its user is over there. The peer
+/// opens nothing where a tab of its own already attaches.
 ///
 /// Off the caller's path, since every lookup spawns `wsl.exe`, and
 /// fire-and-forget like [`report_attention`]: a lost request leaves the session
 /// reachable through the attach picker. Logged `tab_offer`, keyed by the row.
 pub fn offer_tab(app: &AppHandle, chat_id: String, cwd: String, sender_cwd: Option<String>, to: TabRecipients) {
-    let Some(adapter) = crate::terminals::for_platform(app).filter(|a| a.can_report_hosted()) else { return };
     let app = app.clone();
     tauri::async_runtime::spawn(async move {
-        let lookup = tokio::task::spawn_blocking(move || -> Result<Result<crate::terminals::HostedSession, &'static str>, String> {
-            if let Some(sender) = sender_cwd {
-                if !adapter.hosted_session_of(&sender)?.is_some_and(|h| h.watched_elsewhere) {
-                    return Ok(Err("sender_not_watched_elsewhere"));
-                }
+        let why_not = |why: &str| tracing::debug!(chat_id = %chat_id, decision = "tab_offer", outcome = why, "no tab offered");
+        let failed = |reason: String| tracing::warn!(chat_id = %chat_id, decision = "tab_offer", outcome = "lookup_failed", reason = %reason, "could not ask the holder whether a messaged session needs a tab");
+        if let Some(sender) = sender_cwd {
+            match watched_elsewhere(&app, sender).await {
+                None => return,
+                Some(Ok(true)) => {}
+                Some(Ok(false)) => return why_not("sender_not_watched_elsewhere"),
+                Some(Err(reason)) => return failed(reason),
             }
-            Ok(match adapter.hosted_session_of(&cwd)? {
-                None => Err("not_hosted"),
-                Some(h) if h.watched_elsewhere => Err("watched_elsewhere"),
-                Some(h) => Ok(h),
-            })
-        })
-        .await
-        .unwrap_or_else(|e| Err(format!("the lookup task did not finish: {e}")));
-        let hosted = match lookup {
-            Ok(Ok(h)) => h,
-            Ok(Err(why)) => {
-                tracing::debug!(chat_id = %chat_id, decision = "tab_offer", outcome = why, "no tab offered");
-                return;
-            }
-            Err(reason) => {
-                tracing::warn!(chat_id = %chat_id, decision = "tab_offer", outcome = "lookup_failed", reason = %reason, "could not ask the holder whether a messaged session needs a tab");
-                return;
-            }
+        }
+        let name = match hosted_session(&app, cwd).await {
+            None => return,
+            Some(Ok(None)) => return why_not("not_hosted"),
+            Some(Ok(Some(h))) if h.watched_elsewhere => return why_not("watched_elsewhere"),
+            Some(Ok(Some(h))) => h.name,
+            Some(Err(reason)) => return failed(reason),
         };
-        let Some(cfg) = app.try_state::<ConfigState>().map(|c| c.snapshot()) else { return };
-        let (Some(token), device_name) = (cfg.sync.token.filter(|t| !t.is_empty()), cfg.sync.device_name) else { return };
-        let peers: Vec<(String, String)> = app.try_state::<AppState>().map_or_else(Vec::new, |state| {
-            let remote = state.remote.lock().unwrap();
-            remote
-                .iter()
-                .filter(|(device, d)| !d.origin_addr.is_empty() && match &to { TabRecipients::Device(want) => *device == want, TabRecipients::EveryPeer => true })
-                .map(|(device, d)| (device.clone(), d.origin_addr.clone()))
-                .collect()
-        });
-        if peers.is_empty() {
-            tracing::info!(chat_id = %chat_id, decision = "tab_offer", session = %hosted.name, outcome = "no_peer", "a messaged session needs a tab, and no peer to open one has an address");
-            return;
-        }
-        let client = reqwest::Client::builder().timeout(Duration::from_secs(MESSAGE_HOP_TIMEOUT_SECS)).build().unwrap_or_default();
-        let body = AttachRequest { origin_device: device_name, chat_id: chat_id.clone(), name: hosted.name.clone() };
-        for (device, addr) in peers {
-            let url = format!("{}/api/sync/attach", addr.trim_end_matches('/'));
-            match client.post(&url).bearer_auth(&token).json(&body).send().await {
-                Ok(resp) if resp.status().is_success() => tracing::info!(chat_id = %chat_id, decision = "tab_offer", session = %hosted.name, device = %device, outcome = "sent", "asked a peer to open a tab on a messaged session"),
-                // A peer predating the route answers 404, the same as any other
-                // refusal for this purpose: no tab, and the picker still works.
-                Ok(resp) => tracing::warn!(chat_id = %chat_id, decision = "tab_offer", session = %hosted.name, device = %device, outcome = "refused", status = %resp.status(), "a peer refused to open a tab on a messaged session"),
-                Err(e) => tracing::warn!(chat_id = %chat_id, decision = "tab_offer", session = %hosted.name, device = %device, outcome = "failed", error = %e, "could not ask a peer to open a tab"),
-            }
-        }
+        ask_peers_for_tab(&app, &chat_id, &name, &to).await;
     });
+}
+
+/// Ask peers to open a tab on the holder session `name`, row `chat_id`, which
+/// `http_server::place_started_tab` already knows needs one: a session
+/// `POST /api/session/open` started detached, for a requester another machine
+/// watches. Fire-and-forget like [`offer_tab`], and logged `tab_offer` the same
+/// way, and asking every peer ([`TabRecipients::EveryPeer`]).
+pub(crate) fn offer_started_tab(app: &AppHandle, chat_id: String, name: String) {
+    let app = app.clone();
+    tauri::async_runtime::spawn(async move { ask_peers_for_tab(&app, &chat_id, &name, &TabRecipients::EveryPeer).await });
+}
+
+/// Post `POST /api/sync/attach` for the holder session `name` to the peers `to`
+/// names, the half [`offer_tab`] and [`offer_started_tab`] share.
+async fn ask_peers_for_tab(app: &AppHandle, chat_id: &str, name: &str, to: &TabRecipients) {
+    let Some(cfg) = app.try_state::<ConfigState>().map(|c| c.snapshot()) else { return };
+    let (Some(token), device_name) = (cfg.sync.token.filter(|t| !t.is_empty()), cfg.sync.device_name) else { return };
+    let peers: Vec<(String, String)> = app.try_state::<AppState>().map_or_else(Vec::new, |state| {
+        let remote = state.remote.lock().unwrap();
+        remote
+            .iter()
+            .filter(|(device, d)| !d.origin_addr.is_empty() && match to { TabRecipients::Device(want) => *device == want, TabRecipients::EveryPeer => true })
+            .map(|(device, d)| (device.clone(), d.origin_addr.clone()))
+            .collect()
+    });
+    if peers.is_empty() {
+        tracing::info!(chat_id, decision = "tab_offer", session = %name, outcome = "no_peer", "a session needs a tab, and no peer to open one has an address");
+        return;
+    }
+    let client = reqwest::Client::builder().timeout(Duration::from_secs(MESSAGE_HOP_TIMEOUT_SECS)).build().unwrap_or_default();
+    let body = AttachRequest { origin_device: device_name, chat_id: chat_id.to_string(), name: name.to_string() };
+    for (device, addr) in peers {
+        let url = format!("{}/api/sync/attach", addr.trim_end_matches('/'));
+        match client.post(&url).bearer_auth(&token).json(&body).send().await {
+            Ok(resp) if resp.status().is_success() => tracing::info!(chat_id, decision = "tab_offer", session = %name, device = %device, outcome = "sent", "asked a peer to open a tab on a session"),
+            // A peer predating the route answers 404, the same as any other
+            // refusal for this purpose: no tab, and the picker still works.
+            Ok(resp) => tracing::warn!(chat_id, decision = "tab_offer", session = %name, device = %device, outcome = "refused", status = %resp.status(), "a peer refused to open a tab on a session"),
+            Err(e) => tracing::warn!(chat_id, decision = "tab_offer", session = %name, device = %device, outcome = "failed", error = %e, "could not ask a peer to open a tab"),
+        }
+    }
 }
 
 /// Tell the machine that owns `id` that its session was read here.

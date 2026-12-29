@@ -194,6 +194,15 @@ async fn post_project_rename(State(app): State<AppHandle>, headers: HeaderMap, J
 struct SessionOpenRequest {
     #[serde(default)]
     dir: String,
+    /// The folder of the session that asked for the start, where a session
+    /// asked: what [`place_started_tab`] asks the holder about. The caller's own
+    /// claim, never checked against the caller's process, because all it can
+    /// cause is a tab on another machine for a session that exists, and that
+    /// machine opens one only for an attested peer. Read from the request
+    /// rather than from [`crate::caller::resolve`], which names no session for
+    /// a `!` command typed into a holder session on Windows.
+    #[serde(default)]
+    requester_dir: Option<String>,
 }
 
 /// Open a session for a local project in the directory the caller names: the
@@ -217,10 +226,11 @@ struct SessionOpenRequest {
 /// required: it starts a process.
 ///
 /// A started session the terminal hosts with no tab of its own (Windows' tmux
-/// launch) gets one through [`attach_started`] before the answer is returned,
-/// so the answer waits on that adapter call. That tab opens in the background
-/// even though this route asks for a selected session, since `attach_hosted`
-/// never selects.
+/// launch) gets one through [`place_started_tab`] before the answer is
+/// returned, so the answer waits on that adapter call: on the machine whose
+/// terminal watches the requesting session, else here. A tab here opens in the
+/// background even though this route asks for a selected session, since
+/// `attach_hosted` never selects.
 async fn post_session_open(State(app): State<AppHandle>, ConnectInfo(conn): ConnectInfo<crate::caller::LoopbackConn>, headers: HeaderMap, Json(req): Json<SessionOpenRequest>) -> Response {
     if let Some(detail) = csrf_refusal(&headers, true) {
         return csrf_refused(detail).into_response();
@@ -264,7 +274,8 @@ async fn post_session_open(State(app): State<AppHandle>, ConnectInfo(conn): Conn
     };
     tracing::info!(chat_id = %project, decision = "session_open", outcome, reason, ?opener, dir = %dir.display(), "local session open requested");
     if let session_launcher::StartResult::Settled { started: true, hosted_name: Some(name), .. } = result {
-        attach_started(&app, &project, name).await;
+        let requester = req.requester_dir.map(|d| d.trim().to_string()).filter(|d| !d.is_empty());
+        place_started_tab(&app, &project, name, requester).await;
     }
     answer(status, outcome, &project, reason, &detail)
 }
@@ -1936,6 +1947,32 @@ pub(crate) async fn attach_started(app: &AppHandle, chat_id: &str, name: String)
         Ok(crate::terminals::Attached::AlreadyOpen) => tracing::info!(chat_id, decision = "peer_attach", session = %name, outcome = "already_attached", "a tab here already attaches to the hosted session"),
         Err(reason) => tracing::warn!(chat_id, decision = "peer_attach", session = %name, outcome = "attach_failed", reason = %reason, "could not open a tab on a hosted session"),
     }
+}
+
+/// Give a session `POST /api/session/open` started with no tab of its own a
+/// tab where its requester's user is. A requesting holder session that a
+/// terminal on another machine watches ([`crate::sync::watched_elsewhere`])
+/// says the user is over there, so that machine is asked
+/// ([`crate::sync::offer_started_tab`]) and no tab opens here, which would
+/// leave a second attach client on a machine nobody is at. Anything else, a
+/// request naming no requester included, opens one here through
+/// [`attach_started`]. Logged `tab_route`: at info where the tab goes to a peer,
+/// at debug where the requester is no holder session or one no other machine
+/// watches, and at warn where the lookup failed; the last two open the tab here.
+async fn place_started_tab(app: &AppHandle, chat_id: &str, name: String, requester_dir: Option<String>) {
+    if let Some(requester) = requester_dir {
+        match crate::sync::watched_elsewhere(app, requester.clone()).await {
+            Some(Ok(true)) => {
+                tracing::info!(chat_id, decision = "tab_route", requester = %requester, session = %name, outcome = "peer", "the requesting session is watched from another machine; asking it for the tab");
+                crate::sync::offer_started_tab(app, chat_id.to_string(), name);
+                return;
+            }
+            Some(Ok(false)) => tracing::debug!(chat_id, decision = "tab_route", requester = %requester, outcome = "local", "the requester is no holder session, or one watched from no other machine"),
+            Some(Err(reason)) => tracing::warn!(chat_id, decision = "tab_route", requester = %requester, outcome = "lookup_failed", reason = %reason, "could not ask the holder whether the requesting session is watched elsewhere; opening the tab here"),
+            None => {}
+        }
+    }
+    attach_started(app, chat_id, name).await;
 }
 
 /// The permanent record of one relay attempt, keyed by the **sender's** chat_id

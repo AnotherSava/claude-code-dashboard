@@ -32,10 +32,10 @@
 //! rather than by the close's CLEAN checks.
 //!
 //! And it says which of its sessions runs in a directory, for `sync::offer_tab`
-//! (`hosted_session_of`): `cc-session.sh … name` gives the project and tmux
-//! session names, since only the script knows the root a session is named
-//! below, and the tmux list says whether that session runs and whether a
-//! client on another machine is attached to it.
+//! and `sync::watched_elsewhere` (`hosted_session_of`): `cc-session.sh … name`
+//! gives the project and tmux session names, since only the script knows the
+//! root a session is named below, and the tmux list says whether that session
+//! runs and whether a client on another machine is attached to it.
 //!
 //! The rest of the seam answers nothing: restore reads each session's console
 //! title through the console adapter already, tmux has no context line, and

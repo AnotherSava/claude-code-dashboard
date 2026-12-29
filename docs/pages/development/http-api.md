@@ -457,10 +457,12 @@ Logged as `decision = "project_rename"` under each new id, with `from` naming th
 Opens a Claude session for a local project in the folder the caller names: the local picker (`integrations/pick-local-session.py`) when its user asks for one, or an agent on this machine. The start runs the same sequence as a [start for a relayed message](#starting-a-session-that-is-not-running): the session opens in the agterm workspace the project's agent was last seen in, and a fresh read of Claude Code's session list makes sure the folder has no session already. It differs in two ways: the folder is named rather than resolved from an id, and the new session is selected rather than started in the background. When the caller runs under a Claude Code session, such as an agent, or cannot be told apart from one, the folder must be one Claude Code trusts, by the rule a relayed start applies: `start_untrusted_directory` and `start_untrusted_repository` are refused, with a `detail` naming the folder to trust, the repository's main checkout or the folder itself. The picker, run with no session above it, is left Claude Code's trust prompt to answer, since the person who chose the folder is in front of the new tab.
 
 ```json
-{ "dir": "/Users/you/Projects/my-app" }
+{ "dir": "/Users/you/Projects/my-app", "requester_dir": "/Users/you/Projects/claude" }
 ```
 
-On Windows the session starts detached in the remote-session holder's tmux server, and only where `remote_session_script` is set, refusing `start_no_launcher` otherwise; agwinterm then opens a tab on it, in the background rather than selected, before the answer is returned. Carries the loopback `Host` gate on top of the `Origin` check.
+`requester_dir` is optional: the folder of the session that asked for the start, which decides where a Windows start's tab opens.
+
+On Windows the session starts detached in the remote-session holder's tmux server, and only where `remote_session_script` is set, refusing `start_no_launcher` otherwise. It then gets a tab, in the background rather than selected, before the answer is returned. Where `requester_dir` names a holder session that a terminal on another machine is attached to, the user is at that machine, so its dashboard is asked to open the tab and none opens here; otherwise agwinterm opens one here. Carries the loopback `Host` gate on top of the `Origin` check.
 
 | Status | `outcome` | Meaning |
 |---     |---        |---      |
@@ -468,7 +470,7 @@ On Windows the session starts detached in the remote-session holder's tmux serve
 | `200`  | `running` | a session is already running in that folder, so nothing was started |
 | `409`  | `refused` | `reason` is the start refusal's slug, such as `start_no_directory` or `start_already_running`, or `registry_unreadable` when Claude Code's session list could not be read, so a running session there cannot be ruled out |
 
-Every answer also carries the `project` id the folder derives. Logged as `decision = "session_open"` with that id and the `outcome`; a Windows start that opened a tab is followed by a `decision = "peer_attach"` line under the same id, with an `outcome` of `attached`, `attach_failed` or `no_attacher`.
+Every answer also carries the `project` id the folder derives. Logged as `decision = "session_open"` with that id and the `outcome`; a Windows start is followed by a `decision = "peer_attach"` line under the same id, with an `outcome` of `attached`, `attach_failed` or `no_attacher`, or, where the tab went to another machine, by `decision = "tab_route"` with `outcome = "peer"` and then `decision = "tab_offer"`.
 
 ## `POST /api/session/notify`
 
@@ -735,7 +737,7 @@ Answers `{"recorded": true}`, with `reason: "no_change"` when the row was alread
 
 ### `POST /api/sync/attach`
 
-Asks this machine to open a background tab on a session the remote-session holder on the sender runs. The holder sends it when a message reaches one of its sessions that no terminal on another machine is attached to, and the agent that sent the message has its user here: a relayed message from this machine's agent, or a local `SendMessage` from a holder session a tab here is watching.
+Asks this machine to open a background tab on a session the remote-session holder on the sender runs. The holder sends it when a message reaches one of its sessions that no terminal on another machine is attached to, and the agent that sent the message has its user here: a relayed message from this machine's agent, or a local `SendMessage` from a holder session a tab here is watching. It also sends it when [`POST /api/session/open`](#post-apisessionopen) starts a session for a `requester_dir` naming a holder session a tab here is watching, so the new session's tab opens here rather than on the holder.
 
 ```json
 { "origin_device": "CHROME", "chat_id": "trips", "name": "trips" }
