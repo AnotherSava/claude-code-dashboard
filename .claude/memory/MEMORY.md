@@ -78,4 +78,4 @@
 - [Dependabot residuals](dependabot_unfixable_residuals.md) — glib stays open (gtk-rs 0.18 via tao); docs bundle: lock --conservative + jekyll build, bundle install fails here
 - [Tab tints are the dashboard's](tab_tint_ownership.md) — agterm/agwinterm row tint on agent and ⇄ tabs, model over remote, per-machine tab_tints; attach.sh tint retired
 - [CI clippy follows latest stable](ci_clippy_follows_latest_stable.md) — local gate green ≠ CI clippy green; rustup update before chasing a CI-only lint; no toolchain pin
-- [Windows holder caller trace](windows_holder_caller_trace.md) — holder claude.exe runs under WSL interop; a `!` command traced to no session (opener=Person), hence requester_dir
+- [Windows holder caller trace](windows_holder_caller_trace.md) — holder claude.exe runs under WSL interop; an sh wrapper that execs python (`worker`) traces to no session (opener=Person), hence requester_dir
