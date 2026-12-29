@@ -258,7 +258,9 @@ pub fn trust_root(dir: &Path) -> PathBuf {
 pub enum Opener {
     /// A process with no Claude Code session above it: the local picker, run
     /// from a terminal chord by the user, who is in front of the new tab and
-    /// can answer the trust prompt, so a never-trusted folder still opens.
+    /// can answer the trust prompt, so a never-trusted folder still opens. On
+    /// Windows an agent's helper started through a shell script is taken for
+    /// one too, since the parent chain breaks at the script's shell.
     Person,
     /// A process under a Claude Code session, such as an agent running
     /// `peer_relay.py open`, or a caller whose process could not be judged.

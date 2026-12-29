@@ -199,8 +199,8 @@ struct SessionOpenRequest {
     /// claim, never checked against the caller's process, because all it can
     /// cause is a tab on another machine for a session that exists, and that
     /// machine opens one only for an attested peer. Read from the request
-    /// rather than from [`crate::caller::resolve`], which names no session for
-    /// a `!` command typed into a holder session on Windows.
+    /// rather than from [`crate::caller::resolve`], which names no session on
+    /// Windows for a helper started through a shell script.
     #[serde(default)]
     requester_dir: Option<String>,
 }
