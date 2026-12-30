@@ -11,9 +11,9 @@
 #
 # So the rule this file enforces is: don't approximate the gate, run it. Keep
 # the commands below identical to the ones the workflows in `.github/workflows/`
-# run, in the same order — `build.yml` for every step up to the last, `docs.yml`
-# for the figure check. If a workflow changes, change this with it, and if a new
-# workflow gates `main`, add it here too. That rule runs both ways: a check added
+# run — `docs.yml` for the `CLAUDE.md` size check and the figure check,
+# `build.yml` for the steps between them, in its order. If a workflow changes,
+# change this with it, and if a new workflow gates `main`, add it here too. That rule runs both ways: a check added
 # here belongs in the workflow as well, or the two disagree about what `main`
 # requires and the stricter one is whichever you happened to run.
 #
@@ -42,6 +42,9 @@ if [ -d ~/.claude/conventions ]; then
 else
   echo "==> conventions check: NOT COVERED — ~/.claude/conventions is absent, so the adopted conventions were not measured"
 fi
+
+echo "==> python scripts/check-claude-md.py"
+python scripts/check-claude-md.py
 
 echo "==> npm run check"
 npm run check
