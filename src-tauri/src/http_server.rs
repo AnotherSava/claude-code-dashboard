@@ -213,11 +213,12 @@ struct SessionOpenRequest {
 /// against two agents in one folder are the same for both.
 ///
 /// The caller is judged first by [`crate::caller::called_from_claude`]: one
-/// running under a Claude Code process, or one that cannot be judged, is a
+/// it finds under a Claude Code process, or one that cannot be judged, is a
 /// [`session_launcher::Opener::Session`] and is refused `start_untrusted_directory`
 /// or `start_untrusted_repository` for a folder Claude Code would stop at its trust
-/// prompt, the detail naming the folder to trust; the picker, run with no
-/// session above it, opens such a folder at the prompt.
+/// prompt, the detail naming the folder to trust. Every other caller is a
+/// [`session_launcher::Opener::Person`], whose own comment says which callers
+/// that covers, and opens such a folder at the prompt.
 ///
 /// Answers `outcome` of `started`, `running` (a session was already there, so
 /// the picker raises its tab) or `refused` with the refusal's `reason`. A

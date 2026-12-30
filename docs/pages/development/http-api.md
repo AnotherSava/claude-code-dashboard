@@ -267,7 +267,7 @@ A caller it cannot name is refused, and nothing is sent:
 
 | `reason` | status | what it means |
 |---|---|---|
-| `caller_not_in_session` | `403` | the calling process runs under no live Claude Code session; a script run from a plain terminal gets this |
+| `caller_not_in_session` | `403` | the calling process runs under no live Claude Code session; a script run from a plain terminal gets this, and on Windows so does a request an agent sends from inside a shell script, whose parents cannot be followed up to the session |
 | `caller_session_unregistered` | `403` | the Claude Code process above the caller has no registry record; a headless `claude -p` writes none |
 | `caller_session_shared` | `409` | more than one live registry record writes to the caller's row. A second session in one project reads this way, and so does a record forged beside a real one |
 | `caller_not_member` | `403` | this dashboard has had no hook event from that Claude Code process, or had them on another row; a session that has just started passes after its next prompt |
