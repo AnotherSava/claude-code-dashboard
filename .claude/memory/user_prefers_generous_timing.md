@@ -5,7 +5,7 @@ metadata:
   type: feedback
 ---
 
-After the reading-time-scaled Telegram notify feature shipped, the user asked to "be more generous with time." The `notifications.telegram.reading_speed_cps` default was set to `10` (≈100 wpm) with a 6-min cap (`READING_CAP_MS`) — see the `notifications.rs` note in CLAUDE.md.
+After the reading-time-scaled Telegram notify feature shipped, the user asked to "be more generous with time." The `notifications.telegram.reading_speed_cps` default was set to `10` (≈100 wpm) with a 6-min cap (`READING_CAP_MS`) — see the `notifications.rs` section of `docs/pages/development/design/widget-and-notifications.md`.
 
 **Why:** A ping that fires before the user has finished reading a long reply is the annoyance they flagged. Erring slow (more delay) is preferred over snappy; the cost of a slightly-late ping is far lower to them than an early one.
 

@@ -176,12 +176,14 @@ Under the repo root `claude-code-dashboard/`:
     - `adapters/claude.rs` — Claude Code lifecycle classifier + chat-id derivation
     - `logging.rs` — tracing subscriber → widget.jsonl + FrontendLogger for IPC log lines
 - `scripts/dev.mjs` — fronts `npm run tauri`; settles the dev server's port and hands it to both Vite and the Tauri CLI
+- `scripts/check-claude-md.py` — fails when `CLAUDE.md` outgrows its size or line-length limit
 - `integrations/claude_hook.py` — thin Claude Code hook that forwards the stdin payload to /api/event
 - `integrations/pick-local-session.py` — agterm-chord picker that opens a local project's session through `POST /api/session/open`, or raises its existing tab
 - `integrations/open-dev-server.py` — agterm-chord helper that opens the newest dev server the session shows as an overlay through `GET /api/dev-server`, at `localhost` or at the other machine's published tailnet address, or hides and shows the session's page overlay
 - `docs/` — this site
 - `.github/workflows/`
   - `build.yml` — CI: check + `cargo check --all-targets` with warnings denied + clippy (Windows only, until the macOS baseline is triaged) + cargo test + frontend build on push/PR (Windows + macOS matrix)
+  - `docs.yml` — CI: the `CLAUDE.md` size check and the docs figure check
   - `release.yml` — CI: build NSIS + DMG installers on tag push (Windows + macOS matrix)
   - `notify-tap.yml` — CI: on a published release, tells the `AnotherSava/homebrew-tap` repo to bump its cask to the new version
 
@@ -198,6 +200,7 @@ Under the repo root `claude-code-dashboard/`:
 - [Sticky labels](development/sticky-labels) — the state machine that keeps a meaningful caption next to a session row across approval cycles, cancellations, and continuation prompts.
 - [Data flow](development/data-flow) — end-to-end paths from a Python hook POST or a transcript file change to a rendered pixel.
 - [HTTP API](development/http-api) — `POST /api/event` envelope shape, how to write a new adapter for a non-Claude agent, and the read-only `GET /api/agents` roster of every tracked session across devices.
+- [Design notes](development/design) — per module: how it works, the designs tried and rejected, and what was measured.
 
 ## Testing
 

@@ -13,7 +13,7 @@ When it is closed, correct every place that describes the gap:
 - docs/pages/development/http-api.md, POST /api/session/open and the `caller_not_in_session` row, if `caller::resolve` changes with it
 - the `Opener::Person` comment in session_launcher.rs
 - the `requester_dir` comment in http_server.rs, to recheck
-- the workspace_memory.rs passage in CLAUDE.md
+- the `workspace_memory.rs` section of docs/pages/development/design/sessions-and-processes.md
 - .claude/memory/windows_holder_caller_trace.md and its line in .claude/memory/MEMORY.md
 
 To measure the `!` half first: on CHROME, write a Python probe that prints its own ancestor chain with creation times (Get-CimInstance Win32_Process, from os.getpid() up) and a `#!/bin/sh` script that execs it, then have the user type both forms in a holder session, `!python <probe>` and `!<script>`. A direct run that reaches claude.exe leaves the script as the only cause; one that does not shows a second break under `!`. Do not probe with `!python` alone, which skips the wrapper.

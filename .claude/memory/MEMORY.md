@@ -61,7 +61,7 @@
 - [Notification windows uncalibrated](notification_windows_uncalibrated.md) — first ping ever fired 2026-09-29; windows are compiled defaults, and blocked's effective backstop is ~5.4min not 2min
 - [Attention visit detection design](attention_visit_detection_design.md) — polling a level can't catch a short visit; chosen fix is an fsevent watch on agterm's window snapshot + a gated 30s poll, no agterm changes; upstream asks withdrawn 2026-09-02, but agterm shipped session.selected (v0.35) + lastSelectedAt and close --undoable (v0.39) anyway, unadopted
 - [Windows Terminal attention signals](windows_terminal_attention_signals.md) — this machine's WT setup; tabs host WSL tmux clients, so all-`PowerShell` tabs mean check tmux set-titles first
-- [CLAUDE.md is one 140k-char line](claude_md_single_line_merge.md) — cross-machine edits always conflict; never resolve markers, stash + ff + re-apply edits onto the pulled text
+- [CLAUDE.md is a map; notes go to design pages](claude_md_single_line_merge.md) — module detail goes to docs/pages/development/design/, not CLAUDE.md; a pre-2026-12-30 edit to it must be re-applied there
 - [docs/_site floods content search](docs_site_floods_content_search.md) — exclude it from every grep over docs/; one compressed line per page dumps ~30KB, and the build is stale by construction
 - [Verify a relayed message's target](verify_peer_message_delivery.md) — diagnose relays on the RECEIVER: `peer_write` logs a pid to map via `~/.claude/sessions/<pid>.json`, `peer_refused` carries the true reason the sender's receipt may have mislabelled
 - [Tab-on-message e2e](debug_tab_on_message_e2e.md) — needs a cc-* session with no Mac client; close the Mac tab before each case; skip reasons log at DEBUG

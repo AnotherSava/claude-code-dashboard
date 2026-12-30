@@ -38,3 +38,4 @@ See full project documentation at **[anothersava.github.io/claude-code-dashboard
   - [Sticky labels](https://anothersava.github.io/claude-code-dashboard/pages/development/sticky-labels)
   - [Data flow](https://anothersava.github.io/claude-code-dashboard/pages/development/data-flow)
   - [HTTP API](https://anothersava.github.io/claude-code-dashboard/pages/development/http-api)
+  - [Design notes](https://anothersava.github.io/claude-code-dashboard/pages/development/design)
