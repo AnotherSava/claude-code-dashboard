@@ -50,7 +50,8 @@ The bind is chosen once at startup by the pure `sync::select_binds` over address
 
 With no tailnet address after a short grace poll (Tailscale and the dashboard both start at login) it degrades to the wildcard, flagged `degraded` on the `BindPlan` so the `warn` can't be forgotten — sync silently never starting is a worse failure than a wide socket the source check still guards.
 
-There is deliberately no live rebind: `bind_scope`/`listen`/`listen_port` are start-only. 90s TTL reaper drops silent devices; `resolved_snapshot` is the single local+remote merge point; remote-driven mutations — push ingest, pull merges, TTL reap, dialog catch-up — must emit via `commands::emit_sessions_updated_remote`, which skips the `SyncDirty` poke: a received push poking the pusher echoes the *control signal* even though content can't echo, ping-ponging full snapshots between two devices at the 300ms debounce period.
+There is deliberately no live rebind: `bind_scope`/`listen`/`listen_port` are start-only.
+A 90s TTL reaper drops silent devices; `resolved_snapshot` is the single local+remote merge point; remote-driven mutations — push ingest, pull merges, TTL reap, dialog catch-up — must emit via `commands::emit_sessions_updated_remote`, which skips the `SyncDirty` poke: a received push poking the pusher echoes the *control signal* even though content can't echo, ping-ponging full snapshots between two devices at the 300ms debounce period.
 
 Stage 3 added the first sync route that writes outside the remote array: `POST /api/sync/message` (`post_message`, registered **above** the guard layer like every other — `guard_covers_every_route` pins the count, which that route moved 4→5, `POST /api/sync/attention` to 6 and `POST /api/sync/attach` to 7), the far half of cross-machine messaging.
 
@@ -64,7 +65,7 @@ The shared bearer token cannot substitute — `config.sync.token` is **one secre
 The map cannot ride the wire: a sender controls every field of its own envelope, so a hostile node would claim `device_name = "CHROME"` beside its own truthful node name and attest itself — an out-of-band binding is what makes the check non-circular.
 
 Three outcomes: `Attested`, `Claimed` (no answer / no binding — including loopback, which whois answers `peer not found`, so the localhost observer-peer harness degrades rather than fails), and `Mismatch`, the only one that refuses.
-Deliberately **never worded "verified"** (`feedback_indicator_certainty`): it inherits the tailnet's ACLs, and it says nothing about the *agent* half of an identity, which nothing checks.
+Deliberately **never worded "verified"** (`feedback_indicator_certainty`): it inherits the tailnet's ACLs, and it says nothing about the *agent* half of an identity, which only the sending dashboard resolves (`caller.rs`).
 Comparison is case-insensitive here alone — whois says `chrome` where `device_name` is `CHROME` — while `resolve_message_target` stays exact, because that addresses a row rather than identifying a machine.
 
 Per-device tokens were considered and rejected: still a bearer secret, rotation touches every machine, and it reimplements with new failure modes an identity Tailscale already asserts.

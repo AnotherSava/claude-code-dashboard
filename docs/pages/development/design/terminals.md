@@ -42,7 +42,8 @@ Another capability adds another method; it does not add a `#[cfg]` module beside
 
 ### Several terminals on one platform
 
-Where one platform hosts sessions in more than one terminal, `terminals::Composite` presents them as one adapter, so no consumer learns there are several. Each method has one stated rule:
+Where one platform hosts sessions in more than one terminal, `terminals::Composite` presents them as one adapter, so no consumer learns there are several.
+Each method has one stated rule:
 
 - `sessions`, `front_readings`, `label_targets` and `close_targets` are the union of the children that answered, and `None` only when none did, so a child that does not answer restore leaves restore's retry gate where it was.
 - `poll` concatenates.
@@ -50,13 +51,17 @@ Where one platform hosts sessions in more than one terminal, `terminals::Composi
 - `attached_surface` takes the first answer.
 - `prepare_reader` runs on every child.
 - `stale_remedy` is the first child's own wording, else the generic one.
-- `can_label` is `Some(true)` on any child that labels, `Some(false)` only once every child has answered, and `None` while one has not. `can_tint` and `can_nest` answer the same way.
+- `can_label` is `Some(true)` on any child that labels, `Some(false)` only once every child has answered, and `None` while one has not.
+  `can_tint` and `can_nest` answer the same way.
 - `can_close` is true when any child can close, and `can_type_command`, `can_launch`, `can_attach_hosted`, `can_report_hosted`, `can_show_servers` and `can_write_title` likewise.
-- `write_label`, `write_tint`, `nest_session`, `close_session` and `type_command` route back to the child whose name the key carries, through one shared `child_for`. `nest_session` refuses a parent another child owns, and a `LabelTarget::parent` is prefixed like its key.
+- `write_label`, `write_tint`, `nest_session`, `close_session` and `type_command` route back to the child whose name the key carries, through one shared `child_for`.
+  `nest_session` refuses a parent another child owns, and a `LabelTarget::parent` is prefixed like its key.
 - `write_title`, `launch`, `attach_hosted`, `hosted_session_of` and `show_servers` go to the first child that can, in the order the set was built.
 - `server_targets` asks that same first child that can show servers, so every address it lists is one that child's `show_servers` takes back.
 
-A launch's key is prefixed like a label key. Its `hosted_name` is not, since that name crosses machines, and neither is `show_servers`' session address, since the dashboard did not mint it. Surface keys go out unprefixed, so each child must mint its own surface prefix (Windows Terminal's is `hwnd:`; agwinterm mints none).
+A launch's key is prefixed like a label key.
+Its `hosted_name` is not, since that name crosses machines, and neither is `show_servers`' session address, since the dashboard did not mint it.
+Surface keys go out unprefixed, so each child must mint its own surface prefix (Windows Terminal's is `hwnd:`; agwinterm mints none).
 
 ### Vocabulary and verdicts
 
@@ -77,7 +82,8 @@ Mirrors each session's status onto its terminal tab title as `<colored circle> <
 the title target is resolved by the managed `session_registry::SessionRegistry` (see [Sessions and processes](sessions-and-processes)), with the hook's `console_pids` ancestor chain kept only as the fallback for a row the registry cannot place;
 the two are never mixed — once the registry names a pid it is the *sole* candidate, since falling through to the chain after a failed write is exactly how one agent's status reaches another's tab — and `sync` — called inside `commands::emit_sessions_updated`, which every state transition already flows through — pushes the title through the adapter's `write_title` (a title's landing is passed back unprefixed under a composite, since one child writes).
 
-Windows (`terminals::console`): the FreeConsole→AttachConsole→SetConsoleTitleW dance, candidates tried far-to-near because hooks are spawned CREATE_NO_WINDOW into a fresh *invisible* console — the transient near-end pids hold that console while the far end fails attach (GUI ancestors) until the first success lands on the user's real terminal (GetConsoleWindow can't discriminate instead: conPTY consoles report no window on current Win11). macOS (`terminals::tty`): resolve a candidate's controlling tty via `ps -o tty=` and write an OSC 0 escape to `/dev/ttysNNN`, near-to-far since dead transients fail the lookup and Claude's detached hook-side children report no tty, leaving Claude Code itself — the chain's bound — as the tty-bearing candidate.
+Windows (`terminals::console`): the FreeConsole→AttachConsole→SetConsoleTitleW dance, candidates tried far-to-near because hooks are spawned CREATE_NO_WINDOW into a fresh *invisible* console — the transient near-end pids hold that console while the far end fails attach (GUI ancestors) until the first success lands on the user's real terminal (GetConsoleWindow can't discriminate instead: conPTY consoles report no window on current Win11).
+macOS (`terminals::tty`): resolve a candidate's controlling tty via `ps -o tty=` and write an OSC 0 escape to `/dev/ttysNNN`, near-to-far since dead transients fail the lookup and Claude's detached hook-side children report no tty, leaving Claude Code itself — the chain's bound — as the tty-bearing candidate.
 
 Successive pid reports are intersected so per-hook transient cmd/python pids drop out and only long-lived ones (Claude itself, the user's shell) survive pid reuse; gated by the `terminal_titles` config toggle, and blank-title cleanup on session disappearance is centralized in `sync` rather than at the Clear call site, and skips a row inside a `/clear` gap (absent while `Members::has_members` holds), since ConPTY drops a title that repeats the one before a blank, so blanking `⚫ claude` and rewriting it on the `SessionStart` left an agwinterm tab untitled and unjoinable by `labels` and `idle_close`.
 
@@ -140,7 +146,8 @@ and the wait after `/exit`, `wait_for_exit`, which looks through a terminal's pr
 
 Transport for agterm's `agtermctl` control socket — the binary lookup, the 2s kill timeout and the JSON envelope, the spawn itself going through the shared `subprocess::run`, called only by `terminals::agterm`, which keeps one binary lookup and one timeout; compiled for macOS and for tests by a module gate, with the transport itself gated to macOS item by item, since there is no Windows counterpart branch to keep compiling and so no `#[cfg(not(macos))]` stub of the kind a macOS `cargo test` never exercises.
 
-`agtermctl_checked` is the second entry point, for the caller that owes a reason rather than a `None`: `agtermctl` collapses a spawn failure, the kill, a non-zero exit and an explicit `ok: false` into one `None` and drops stderr, which is right for a caller that acts on an answer or gives up and wrong for `write_label` and `close_session`, whose `Err` is printed on the `label_write` and `idle_close` lines — so a refusal arrives as agterm's own sentence (`context must be at most 256 UTF-8 bytes`) rather than as a failure with nothing saying which, and no second copy of agterm's rules is kept here. agterm answers a refusal with exit 0 and `{"ok":false,"error":"…"}` on stdout, so the envelope is read before the exit status is judged.
+`agtermctl_checked` is the second entry point, for the caller that owes a reason rather than a `None`: `agtermctl` collapses a spawn failure, the kill, a non-zero exit and an explicit `ok: false` into one `None` and drops stderr, which is right for a caller that acts on an answer or gives up and wrong for `write_label` and `close_session`, whose `Err` is printed on the `label_write` and `idle_close` lines — so a refusal arrives as agterm's own sentence (`context must be at most 256 UTF-8 bytes`) rather than as a failure with nothing saying which, and no second copy of agterm's rules is kept here.
+agterm answers a refusal with exit 0 and `{"ok":false,"error":"…"}` on stdout, so the envelope is read before the exit status is judged.
 
 ## `terminals/agterm_wire.rs`
 
@@ -154,7 +161,8 @@ Three things in it were measured against the running 0.34.0 rather than read off
 Agwinterm's control pipe, Windows only: `window.list`, then `tree` per open window, then `session context` and `session context --clear`, and for `idle_close` `session text --styles`, `session type` and `session close`, addressed by window and session id, and for `attach_hosted` a targetless `session new`, and for row tints `session.tint` with the colour alone, agwinterm painting only the name, asked first by a probe whose colour no build accepts, so a build without the verb answers `unknown command` and any other refusal means it serves it.
 Joining a session to a row needs the `tree`'s `title`, a field of the fork build; stock agwinterm reports none, so nothing is joined and nothing is written.
 
-Connection state lives on the adapter instance; the label worker's long-lived one, `idle_close`'s and the attention sensor's are the only ones that touch the pipe, the last asking `window.list` for the window in front and `tree` for whether a session is the live selection, covered by an overlay, or nothing but an idle shell, and for its title (`agwinterm_wire::view_of`), the shell check since a shell left in a pane after its agent exited keeps the agent's last title.
+Connection state lives on the adapter instance: the label worker, `idle_close` and the attention sensor each keep a long-lived one, while a tab attach and a `POST /api/session/command` open one for that call.
+The attention sensor asks `window.list` for the window in front and `tree` for whether a session is the live selection, covered by an overlay, or nothing but an idle shell, and for its title (`agwinterm_wire::view_of`), the shell check since a shell left in a pane after its agent exited keeps the agent's last title.
 The pipe is opened for overlapped I/O and every read and write waits on its own event for what is left of its deadline — 3s for reads, 17s for writes, above agwinterm's own 15s UI-queue refusal — and is cancelled past it: agwinterm's pipe has no buffer, so a plain write blocks for as long as a frozen agwinterm stays frozen.
 
 A reply line is capped at 4MB, `ERROR_PIPE_BUSY` is waited out with `WaitNamedPipeW` before anything counts as unreachable, and a failed connect backs off 10s.
@@ -175,18 +183,19 @@ Reading a file while agwinterm renames over it costs agwinterm that save, which 
 
 ## `terminals/agwinterm_state.rs`
 
-Those rules as pure functions, compiled for tests on every platform.
+The state-file rules of `terminals/agwinterm.rs` as pure functions, compiled for tests on every platform.
 
 ## `terminals/agwinterm_wire.rs`
 
-That protocol as pure functions, compiled for tests on every platform: request lines, reply/window/tree parsing, `typing_pane` (the refusals every typed command keeps: the frontmost window's selection, an overlay, a focused pane that is a bare shell or has exited), `close_pane` (which adds to `typing_pane`'s the refusals that keep a close's keystrokes off anything but a CLEAN agent's composer, and off a split whose other pane is busy), `composer_text` (what a pane's Claude Code composer holds, faint placeholder runs excluded, and so is the `│`/`┘` edge and `·` fill tmux draws past its window while a smaller client, the Mac's, is attached too, cut from every row before the rules are matched), `session_node` and `agent_gone`, and `CONTEXT_MAX_UTF16`, agwinterm's 200-unit `SessionContexts.MaxLength`, the budget `labels::fit_utf16` cuts a context to, so a long task is shortened rather than refused, and the `session.tint` request (`tint_req`), its probe (`tint_probe_req`) and the probe's reading (`tint_probe_refusal`);
+Agwinterm's control-pipe protocol as pure functions, compiled for tests on every platform: request lines, reply/window/tree parsing, `typing_pane` (the refusals every typed command keeps: the frontmost window's selection, an overlay, a focused pane that is a bare shell or has exited), `close_pane` (which adds to `typing_pane`'s the refusals that keep a close's keystrokes off anything but a CLEAN agent's composer, and off a split whose other pane is busy), `composer_text` (what a pane's Claude Code composer holds, faint placeholder runs excluded, and so is the `│`/`┘` edge and `·` fill tmux draws past its window while a smaller client, the Mac's, is attached too, cut from every row before the rules are matched), `session_node` and `agent_gone`, and `CONTEXT_MAX_UTF16`, agwinterm's 200-unit `SessionContexts.MaxLength`, the budget `labels::fit_utf16` cuts a context to, so a long task is shortened rather than refused, and the `session.tint` request (`tint_req`), its probe (`tint_probe_req`) and the probe's reading (`tint_probe_refusal`);
 a tree node's `tint`/`tintOn` is read by `Tint::from_node` in `terminals/mod.rs`, which agterm's tree parse shares, agterm reporting `tintOn` as an array and agwinterm as one string.
 
 ## `terminals/tmux.rs` and `terminals/tmux_wire.rs`
 
 The WSL tmux server holding the claude repo's remote sessions, Windows only, as an adapter that answers `close_targets` and `close_session`, and `can_launch`/`launch` where `remote_session_script` is set (see `session_launcher.rs`), the launch's `hosted_name` being the project name `cc-session.sh … detach` prints (`tmux_wire::hosted_name`), and `type_command` for `POST /api/session/command`, refused by `tmux_wire::command_refusal`, and `can_report_hosted`/`hosted_session_of` where `remote_session_script` is set, asking `cc-session.sh <dir> windows start name` for the project and tmux session names (`tmux_wire::parse_name`, a directory the script refuses being no hosted session through `tmux_wire::not_a_project`) and the tmux list for whether a client on another machine watches it (`tmux_wire::hosted`), for `sync::offer_tab` and `sync::watched_elsewhere`, and nothing else.
 
-A remote session can run with no terminal on this machine attached, the Mac's `⇄` tab having started it, and then neither agwinterm nor Windows Terminal has it to close, so without this adapter `idle_close` logs `no_session` and the CLEAN agent runs on. tmux holds the console title this dashboard writes as the pane title, so `wsl.exe -e sh -c tmux_wire::LIST_SCRIPT` lists each session's pane titles and each client's machine, read from the `REMOTE_SESSION_ORIGIN` the claude repo's attach scripts export into the client's environment;
+A remote session can run with no terminal on this machine attached, the Mac's `⇄` tab having started it, and then neither agwinterm nor Windows Terminal has it to close, so without this adapter `idle_close` logs `no_session` and the CLEAN agent runs on.
+tmux holds the console title this dashboard writes as the pane title, so `wsl.exe -e sh -c tmux_wire::LIST_SCRIPT` lists each session's pane titles and each client's machine, read from the `REMOTE_SESSION_ORIGIN` the claude repo's attach scripts export into the client's environment;
 a session with a client recorded `windows`, or one recorded nothing, is left out, since agwinterm lists it under the same title and two sessions naming one row make the join refuse it (`shared_title`).
 
 The close re-lists, refuses a session a terminal here has since attached to, one whose pane title no longer reads this machine's CLEAN glyph (`terminal_title::shows_clean_here`), or one holding more than one pane, reads the composer from `capture-pane -e` (`tmux_wire::plain_lines`, faint runs dropped, the shared `terminals::composer::composer_in` rule), types `/exit` with `send-keys -l`, presses Enter once the composer reads exactly that, and waits for `has-session` to report the session gone; the Mac's `attach.sh` then exits 0 and closes its own tab.

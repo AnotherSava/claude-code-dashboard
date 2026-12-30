@@ -128,7 +128,8 @@ toggling it off keeps the threshold value intact), plus a badge being active —
 a cheap parametric two-SDF ring — outer minus inner — sized from the `ICON_HALF_W`/`ICON_HALF_H`/`ICON_RADIUS` fractions measured from the source icon plus a small `ALERT_OUTSET`, with the top/bottom segments 1px thinner than the sides since the icon is portrait), while the number styles draw the digits in white over a filled red rounded-rect plate (`render_badge_alert` → `fill_alert_background`).
 
 Both the border stroke and the plate reuse the shared `rounded_rect_sdf`.
-`refresh` is the single entry point, called from `commands::emit_usage_limits_updated`, `commands::emit_sessions_updated` (so token-count changes re-evaluate the context border), the tray submenu, and `config_watcher`. macOS contrast (number mode) and live DPI re-render aren't handled yet — see the `tray_badge_deferred` memory.
+`refresh` is the single entry point, called from `commands::emit_usage_limits_updated`, `commands::emit_sessions_updated` (so token-count changes re-evaluate the context border), the tray submenu, and `config_watcher`.
+macOS contrast (number mode) and live DPI re-render aren't handled yet — see the `tray_badge_deferred` memory.
 
 ## `notifications.rs`
 
@@ -151,7 +152,7 @@ Whether an alert should exist is read from `shared_since` alone, never from the 
 Every `send_raw`-based alert (context, drift, stale tab, shared row, and the point-event `limit_reset`) carries the same maybe-delivered read-timeout backoff the per-state path got in e232a6d — via `TelegramNotifier::send_raw_tracked` (preserves `SendError::maybe_delivered`, unlike `send_raw`) plus a per-id `context_backoff`/`drift_backoff`/`stale_backoff`/`shared_backoff` (and per-window `reset_backoff`, since a 5h+7d double-reset drains together) `until_ms` map, so an ACK-lost send backs off 5min instead of re-firing every tick;
 the per-id maps are read through `on_hold` inside the shared `send_tracked_alert`, which also records the sent handle or the new hold, and pruned through `prune_holds`, scoped to the *live* alert condition (not just expiry) so a condition that clears then re-arms within the window isn't wrongly suppressed.
 
-These reconcilers revoke through the shared `dismiss_and_forget` helper (delete via `Notifier::dismiss` + drop from the outstanding map; generic over the map's value type via a `handle_of` accessor), differing only in their staleness criteria).
+These reconcilers revoke through the shared `dismiss_and_forget` helper (delete via `Notifier::dismiss` + drop from the outstanding map; generic over the map's value type via a `handle_of` accessor), differing only in their staleness criteria.
 
 ### Usage-window reset ping
 
@@ -162,7 +163,7 @@ That knowingly includes a real mid-window 7d reset, which keeps its `resets_at` 
 A cleared `resets_at` while the percentage is still a live positive value contradicts a reset, so the prompt path holds fire on it.
 
 After a prompt fire, the window's `resets_at` recovery is consumed silently (`awaiting_recovery`) so one reset never pings twice.
-`ResetTracker` tracks each window's `peak_pct` high-water mark for the threshold test, and buffers the point-event send for per-tick retry (it never auto-deletes, unlike the two reconcilers); the tracker re-seeds on a creds change so a reset during a Telegram-disabled gap can't fire a stale ping on re-enable.
+`ResetTracker` tracks each window's `peak_pct` high-water mark for the threshold test, and buffers the point-event send for per-tick retry (it never auto-deletes, unlike the condition alerts); the tracker re-seeds on a creds change so a reset during a Telegram-disabled gap can't fire a stale ping on re-enable.
 
 ## `telegram.rs`
 
@@ -174,7 +175,7 @@ System-wide input-idle ms via `GetLastInputInfo` on Windows / `CGEventSourceSeco
 
 ## `idle_awake.rs`
 
-MacOS-only: the lid-*open* half of the same question, and the half that actually bit — nine turns died of `Idle Sleep` in the month to 2026-09-24 across six projects, one stamped to the same second as the `pmset -g log` line.
+macOS-only: holds off *idle* sleep while an agent works with the lid open, where `lid_awake.rs` covers the lid closed; this is the half that actually bit — nine turns died of `Idle Sleep` in the month to 2026-09-24 across six projects, one stamped to the same second as the `pmset -g log` line.
 Claude Code holds its own `caffeinate -i -t 300` and renews it per turn; a lapse sleeps the Mac within the minute on battery, and this dashboard already knows which agents are working, which is the fact that renewal approximates.
 Holds one `kIOPMAssertPreventUserIdleSystemSleep` assertion while any local row's `base_status()` is `Status::is_live_work` — the predicate hoisted out of `lid_awake` into `state.rs` so the two holds cannot disagree about what counts as work, a row one protects and the other does not sleeping by whichever rule is laxer.
 
@@ -184,11 +185,15 @@ The two never conflict: `disablesleep` outranks every assertion, so an armed lid
 The bound is **silence, not duration** (`config.idle_awake_silence_ms`, default 30min, `null`/`0` uncapped), measured against the *newest* `updated` among busy rows — newest, so one wedged row cannot drop the hold out from under a live sibling — because `liveness_reaper` tests whether the process exists, not whether it is progressing.
 Generous on purpose because the errors are asymmetric: an early release causes the exact sleep this prevents, a late one costs battery that the low-battery sleep no assertion can suppress still bounds.
 
-Two kinds of live turn are silent on that clock for their whole duration and neither is rare — a single long tool call (17 intra-turn gaps past 15min in 30 days) and anything running inside a subagent, whose transcripts under `subagents/**.jsonl` the watcher never opens (the same blindness that keeps subagent-held WAITs out of `waiting_settle`'s backstop); a release landing on one is corrected only once the agent itself writes to the tailed transcript, which for a subagent-held row is its next turn rather than the subagent's work — measured 2026-09-26 at 3m16s and 27m46s, so the blindness causing the release also delays the correction. It writes nothing to `AgentSession`, `updated` being the compare-and-swap guard `settle_stale_waiting` aborts on. Driven from `commands::emit_sessions_updated` beside `lid_awake::sync` — its lock covers one IOKit call and never a main-thread hop, which is what the reverted `Mutex<()>` there prohibits — plus a 60s tick for the two things that raise no session event, the silence window expiring and a hand edit to `config.json`; the tray's "Keep awake while working" checkbox calls `reevaluate` inline, since `config_watcher` skips the write `save_to_disk` just made. `pmset -g assertions` is the only outside observer, there being no kernel property to read an assertion back from the way an arm is verified against `SleepDisabled`. Logged `idle_awake_hold`/`idle_awake_release`.
+Two kinds of live turn are silent on that clock for their whole duration and neither is rare — a single long tool call (17 intra-turn gaps past 15min in 30 days) and anything running inside a subagent, whose transcripts under `subagents/**.jsonl` the watcher never opens (the same blindness that keeps subagent-held WAITs out of `waiting_settle`'s backstop); a release landing on one is corrected only once the agent itself writes to the tailed transcript, which for a subagent-held row is its next turn rather than the subagent's work — measured 2026-09-26 at 3m16s and 27m46s, so the blindness causing the release also delays the correction.
+It writes nothing to `AgentSession`, `updated` being the compare-and-swap guard `settle_stale_waiting` aborts on.
+Driven from `commands::emit_sessions_updated` beside `lid_awake::sync` — its lock covers one IOKit call and never a main-thread hop, which is what the reverted `Mutex<()>` there prohibits — plus a 60s tick for the two things that raise no session event, the silence window expiring and a hand edit to `config.json`; the tray's "Keep awake while working" checkbox calls `reevaluate` inline, since `config_watcher` skips the write `save_to_disk` just made.
+The `pmset -g assertions` command is the only outside observer, there being no kernel property to read an assertion back from the way an arm is verified against `SleepDisabled`.
+Logged `idle_awake_hold`/`idle_awake_release`.
 
 ## `lid_awake.rs`
 
-MacOS-only: holds off sleep while a local session is `Working`/`Waiting` so closing the lid mid-task — carrying the laptop between locations — doesn't suspend the agent.
+macOS-only: holds off sleep while a local session is `Working`/`Waiting` so closing the lid mid-task — carrying the laptop between locations — doesn't suspend the agent.
 
 **No power assertion can do this**: lid close is a separate kernel path ("Clamshell Sleep"), `IOPMLib.h` says an idle assertion "may still sleep for lid close", and any assertion carrying the private `AppliesOnLidClose` property is refused `kIOReturnNotPrivileged` without the Apple-private `com.apple.private.iokit.assertonlidclose` entitlement — `/usr/bin/caffeinate` doesn't hold it either, so no `caffeinate` flag helps.
 The only lever is `pmset -a disablesleep`, which sets the kernel's `userDisabledAllSleep`, checked in `checkSystemSleepAllowed` *before* and independent of the sleep reason.
@@ -209,7 +214,7 @@ Arm/release is driven from `commands::emit_sessions_updated` plus a 5s tick for 
 Arms are verified against the kernel's own `SleepDisabled` — deliberately **not** `AppleClamshellCausesSleep`, which was observed reading `No` on this machine while `pmset -g log` kept recording `Entering Sleep state due to 'Clamshell Sleep'`, so it reflects powerd's derived policy rather than a live guarantee.
 Failed arms back off `ARM_RETRY_BACKOFF_MS` (60s) so a missing/declined grant can't fork a `sudo` every tick.
 
-Four independent recovery paths, because `disablesleep` **survives reboot** (powerd's `PMSettings_prime` re-applies it from disk, so "reboot to recover" is false): the lease, the battery floor, a detached `/bin/sh` deadman that clears the flag when this pid dies (surviving `SIGKILL` and the tray's `std::process::exit(0)`, which bypasses `Drop`), a boot-reset LaunchDaemon, and `clear_on_start`.
+Five independent recovery paths, because `disablesleep` **survives reboot** (powerd's `PMSettings_prime` re-applies it from disk, so "reboot to recover" is false): the lease, the battery floor, a detached `/bin/sh` deadman that clears the flag when this pid dies (surviving `SIGKILL` and the tray's `std::process::exit(0)`, which bypasses `Drop`), a boot-reset LaunchDaemon, and `clear_on_start`.
 Teardown is deliberately **not** a menu item -- a once-ever action doesn't earn permanent menu space next to `Always`, where a misclick would tear down the setup behind a surprise password prompt; the removal commands live in `docs/pages/settings.md` instead.
 
 The privileged setup is one `osascript … with administrator privileges` running `platform::install_script` — a **single line**, since AppleScript string literals can't span lines, hence `printf '%s\n' …` rather than a heredoc; the sudoers file name carries **no dot** or sudo silently skips it.

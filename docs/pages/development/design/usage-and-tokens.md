@@ -45,7 +45,7 @@ A non-positive or absent `Retry-After` means "told us nothing" rather than "retr
 `UsageHistoryStore` — append-only `usage_history.jsonl` in the app data dir, one flat record per successful usage poll with raw API percentages + reset times in epoch ms;
 the source of the Work intensity window's quota figures and bar colours — the pure `build_bucket_limit_pct` gives each 10-minute bucket the 7-day percentage in force (the highest sample inside it, else the last sample before it, a sample counting only while its own `seven_day_resets_at` is still ahead of the bucket's start by `RESET_JITTER_MS`, so the carry ends at the reset and a poll landing just after one while still reporting the spent window does not colour the new window's first bucket), the pure `seven_day_resets` lists every weekly reset the samples witnessed (a forward jump of `seven_day_resets_at`, which is the only trace of a scheduled reset after an unused week, or `seven_day_pct` falling to `RESET_FLOOR_PCT` or below from at least `RESET_DROP_PCT` higher, which is the only trace of a mid-window reset, since that keeps its `resets_at`;
 sightings within `RESET_JUMP_MS` merge into the earlier one, a record whose `resets_at` moved backwards is a peer still on the old window and is skipped whole, and a reset in a stretch with no samples is not extrapolated), and the pure `build_weekly_quota` rolls it up into each day's share of the 7-day quota (clamped Δ of `seven_day_pct` between consecutive polls, time-weighted across the days an interval spans;
-resets are detected by a pct drop, never by `seven_day_resets_at`, which jitters ±1min without an actual reset — see the `usage_five_hour_resets_at_jitter` memory).
+resets are detected by a pct drop, never by `seven_day_resets_at`, which jitters ±1min without an actual reset).
 
 The `five_hour_pct` half of this file no longer drives anything drawn: it fed the removed percent chart's 10-min intensity bars, whose `GAP_THRESHOLD_MS` gap exclusion went with them.
 
@@ -71,7 +71,8 @@ No reference line at all: a rolling median of the user's own history drifts 2.1x
 
 ## `token_scan.rs`
 
-60s tree scan of `~/.claude/projects/**/*.jsonl` with a per-file byte cursor in `token_scan_cursor.json`, feeding the store. Deliberately *not* an extension of `log_watcher`, which tails one hook-supplied `transcript_path` per chat_id and so never opens `<session>/subagents/**.jsonl` — 616 of 660 files carrying 55.5% of all output tokens — and whose extraction is first-wins, sidechain-blind and has no `output_tokens` field because it feeds the context gauge.
+60s tree scan of `~/.claude/projects/**/*.jsonl` with a per-file byte cursor in `token_scan_cursor.json`, feeding the store.
+Deliberately *not* an extension of `log_watcher`, which tails one hook-supplied `transcript_path` per chat_id and so never opens `<session>/subagents/**.jsonl` — 616 of 660 files carrying 55.5% of all output tokens — and whose extraction is first-wins, sidechain-blind and has no `output_tokens` field because it feeds the context gauge.
 Resolves the root from `CLAUDE_CONFIG_DIR` else `$HOME/.claude`; the env var is real (it is in the 2.1.238 binary) but a GUI app on macOS inherits no shell profile, so the fallback is the live path — hence the resolved root and file count are logged every pass and a zero-file pass warns rather than passing silently.
 
 A pass that read every transcript to its end and stored what it found stamps its *start* on the managed `ScanClock` (in memory only; a pass cut short by `MAX_RECORDS_PER_PASS` does not), which `build_token_week_chart` reads as the point up to which this machine's work is fully recorded.

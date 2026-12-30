@@ -121,7 +121,7 @@ The warning is worth more than the attention gap that prompted it: the row follo
 ### Windows Terminal
 
 `terminals::for_platform` returns `None` only on Linux now.
-On Windows it returns a `Composite` whose two children each answer attention for their own terminal: `terminals::agwinterm`, whose per-window state file gives a per-switch edge of the same kind agterm's does (its section in [Terminals](terminals) has the rules), and `terminals::windows` for Windows Terminal, from oracles that are not agterm's, described here.
+On Windows it returns a `Composite`, two of whose three children answer attention, each for its own terminal: `terminals::agwinterm`, whose per-window state file gives a per-switch edge of the same kind agterm's does (its section in [Terminals](terminals) has the rules), and `terminals::windows` for Windows Terminal, from oracles that are not agterm's, described here.
 
 **Which session is on screen** in Windows Terminal is Windows Terminal's *window title*, which WT publishes as its active tab's title and which is the string `terminal_title::build_title` wrote — one `EnumWindows` + `GetWindowTextW` over class `CASCADIA_HOSTING_WINDOW_CLASS`, keyed by **HWND** because one `WindowsTerminal.exe` hosts every window and its pid discriminates nothing.
 
@@ -155,7 +155,7 @@ The pure `pin_step` then requires a **second** suspicion whose caption has not m
 **`terminals::stale_check` is the sole writer of that flag**, and the caption path above only observes and logs.
 Two writers with no coordination was a real defect: `pin_verdict` answers `Following` on a caption *byte-equal to a string we wrote*, which is exactly what an accidentally pinned tab shows every time its row returns to the status it was pinned on, so the weaker oracle retracted on coincidence a verdict the surface comparison had reached from two independently-sourced readings — deleting the outstanding Telegram message, and letting the next confirmation re-stamp `terminal_stale_at` so the `stale_tab_alert_ms` countdown restarted and a tab stuck for hours could starve its own alert.
 
-Confirmation sets `AgentSession::terminal_stale`, which lives in `AppState` rather than being stamped in `resolved_snapshot` like `canary` and `name_shared_by` for a concrete reason: `notifications::reconcile` reads the *raw* snapshot, so an emit-time fact could never raise an alert.
+Confirmation sets `AgentSession::terminal_stale_at`, which lives in `AppState` rather than being stamped in `resolved_snapshot` like `canary` and `name_shared_by` for a concrete reason: `notifications::reconcile` reads the *raw* snapshot, so an emit-time fact could never raise an alert.
 It surfaces as a bare amber `≠` inside the `.name` box beside the `×N` sharing marker (a different subject from the row, so neither the filled pill nor the name's colour), and it sits there for that marker's own reason: what a stuck tab is stuck on is a *caption*, and a caption is the row's name.
 It shipped next to the drift `⚠` after the state pill, where it read as a qualifier on the status — the one thing about the row that is not in doubt, since the row is right and the terminal is wrong.
 
@@ -174,10 +174,7 @@ A repeat confirmation leaves the stamp alone, so the clock measures the fault an
 `sync`'s disabled branch clears the map and calls `state::clear_all_terminal_stale`, since with nothing being written nothing can disagree.
 Logged `title_pinned`/`title_unpinned` and `stale_tab_alert`/`stale_tab_dismiss`.
 
-**A second oracle now decides that flag, and this one no longer writes it at all** — it observes and logs, and `terminals::stale_check` is the only thing that sets or clears per row.
-Two writers with no coordination was a shipped defect: `pin_verdict` answers `Following` on a caption byte-equal to a string we wrote, which is exactly what an accidentally pinned tab shows whenever its row returns to the status it was pinned on, so the weaker oracle retracted on coincidence a verdict the surface comparison had reached from two independently-sourced readings, deleted the outstanding Telegram message, and let the next confirmation re-stamp `terminal_stale_at` so the alert countdown restarted.
-
-The second oracle exists because this one is structurally blind to the commoner fault: `pin_verdict` requires the caption to be a title this dashboard wrote, so a tab renamed to arbitrary text can never reach `Suspect` at any grace or sample count — measured, zero `title_pinned` lines across 193MB of `widget.jsonl` while a renamed tab sat on screen.
+The surface comparison in `terminals::stale_check` exists because the caption path is structurally blind to the commoner fault: `pin_verdict` requires the caption to be a title this dashboard wrote, so a tab renamed to arbitrary text can never reach `Suspect` at any grace or sample count — measured, zero `title_pinned` lines across 193MB of `widget.jsonl` while a renamed tab sat on screen.
 
 `terminals::stale_check` consumes `TerminalAdapter::front_readings` (the seam's third question) and compares two *positive* readings taken at one instant instead of arguing from absence: `shown`, the surface's displayed name, against `real`, the console titles of the sessions actually in it — on Windows the selected tab's own UIA name against each realized `TermControl`'s UIA `HelpText`, which is `ControlCore::Title()` and which a rename does not touch.
 
@@ -248,7 +245,8 @@ Gated by `config.attention_tracking` (default on), whose teardown in `config_wat
 ### agterm: the watch and the facts it reads
 
 **A poll cannot credit a departure.**
-Sampling a *level* (which tab is selected) to detect an *edge* (you left it) misses a visit beginning and ending between two ticks — measured in production — and a switch it does find happened at an instant nobody can name, so it is `Switch::Unplaced` and refused: departures come from a watch alone, and every adapter's poll contributes input. agterm's watch is `AgtermAdapter::watch`, which puts a `notify` watcher on agterm's per-window state directory, whose `selectedSessionID` is written on a ~0.3s debounce, so a short visit writes **twice** there where a poll sees it zero times, and a departure reaches the row in well under a second.
+Sampling a *level* (which tab is selected) to detect an *edge* (you left it) misses a visit beginning and ending between two ticks — measured in production — and a switch it does find happened at an instant nobody can name, so it is `Switch::Unplaced` and refused: departures come from a watch alone, and every adapter's poll contributes input.
+agterm's watch is `AgtermAdapter::watch`, which puts a `notify` watcher on agterm's per-window state directory, whose `selectedSessionID` is written on a ~0.3s debounce, so a short visit writes **twice** there where a poll sees it zero times, and a departure reaches the row in well under a second.
 
 Three things that shape it, all from how the file is written rather than what it holds: the save is atomic so the inode is swapped and the *directory* must be watched (a file watch goes deaf after one write, looking exactly like the user having stopped switching tabs);
 the same save fires on renames, reorders and sidebar changes, so every write is a re-read-and-diff and only a changed `selectedSessionID` counts toward a departure, while a write that adds a session to a window already read pokes the label worker (`labels::poke`);
@@ -256,8 +254,8 @@ and `version` is checked, so an unrecognized layout stands that window down with
 
 The first and the stand-down are not agterm's own code: the directory watch is `terminals::snapshot_watch` and the per-window bookkeeping `terminals::window_files`, both shared with agwinterm's watch, and what stays in the agterm adapter is the diff (`step`) and the naming.
 The snapshot carries per-session `cwd` but **no title**, so a departure costs one edge-triggered `tree` call to name the session (the snapshot's cwd is the fallback) — bounded by how fast a human switches tabs, not by a tick.
-What remains is agterm's own 300ms debounce, which coalesces an enter-and-leave inside it;
-see `.claude/memory/attention_visit_detection_design.md`. agterm's facts are read by `terminals::agterm_facts`, macOS-only where it asks the system and pure, tested on every platform, where it reads agterm's answers: whether agterm is the frontmost application (`NSWorkspace.frontmostApplication`, through hand-declared `objc_msgSend` calls like the crate's other platform FFI) and the window is its `window list` active one;
+What remains is agterm's own 300ms debounce, which coalesces an enter-and-leave inside it; see `.claude/memory/attention_visit_detection_design.md`.
+agterm's facts are read by `terminals::agterm_facts`, macOS-only where it asks the system and pure, tested on every platform, where it reads agterm's answers: whether agterm is the frontmost application (`NSWorkspace.frontmostApplication`, through hand-declared `objc_msgSend` calls like the crate's other platform FFI) and the window is its `window list` active one;
 since when, recorded from `NSWorkspaceDidActivateApplicationNotification` rather than sampled, so an away-and-back between two samples is still seen;
 the desktop's input clock (`idle::idle_ms`);
 what runs in the session, from `tree`'s `foreground` argv (Claude Code run directly or under `node`/`bun` is the agent, a shell carrying nothing but flags is `Shell` while a shell *running* something — a script, or a `-c` command — is `Other` like any other program, since `person_verdict` refuses `Shell` under every naming and the Mac's remote tabs hold `claude/remote-session/mac/attach.sh` as their pane leader for the tab's whole life; it deliberately does not claim the shell sits at a *prompt*, a builtin running in the shell process leaving `argv` untouched, and the verdict needs only the weaker claim that no other program is in front; anything else `Other`, and a session the tree does not list or gives no argv unknown);

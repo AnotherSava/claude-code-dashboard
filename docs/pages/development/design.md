@@ -8,7 +8,7 @@ has_children: true
 
 Most of this code's rules exist because a simpler version failed in use. These notes record, module by module, how each part works, which designs were tried and rejected, and what was measured. Read a module's section before changing it.
 
-Each page covers one group of modules in `src-tauri/src/`, with one section per module:
+Each page covers one group of modules in `src-tauri/src/`. Most modules have a section of their own; a small one is described in the section of a module that uses it.
 
 - [Rows and state](design/rows-and-state) — how hook events and transcripts become a row, and which session a row follows.
 - [Sessions and processes](design/sessions-and-processes) — finding, starting, restoring and closing sessions, and cleaning up what they leave running.
