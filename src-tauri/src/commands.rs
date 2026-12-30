@@ -562,8 +562,8 @@ pub fn frontend_log(
 #[tauri::command]
 pub fn hide_window(window: WebviewWindow, app: AppHandle) -> Result<(), String> {
     window.hide().map_err(|e| e.to_string())?;
-    // The About modal is parented to main; hide it too so it doesn't linger
-    // as an orphan window after the user dismisses the dashboard.
+    // The About window has no parent, so hiding main leaves it open; hide it
+    // too so it doesn't linger after the user dismisses the dashboard.
     if let Some(about) = app.get_webview_window("about") {
         let _ = about.hide();
     }

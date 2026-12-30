@@ -512,10 +512,9 @@ pub struct LimitReset {
 
 /// A reset is only registered when `resets_at` jumps forward by more than this.
 /// It sits far above the ±1min jitter the fixed 5h window's `resets_at` shows
-/// between polls (see the `usage_five_hour_resets_at_jitter` memory) and far
-/// below any real reset jump — the smallest is a full window minus how early it
-/// fired, ≥ ~3h for 5h and days for 7d — so it cleanly separates jitter from a
-/// genuine window turnover.
+/// between polls and far below any real reset jump — the smallest is a full
+/// window minus how early it fired, ≥ ~3h for 5h and days for 7d — so it cleanly
+/// separates jitter from a genuine window turnover.
 pub const RESET_JUMP_MARGIN_MS: i64 = 10 * 60 * 1000;
 
 /// Slack around a window's scheduled `resets_at` within which the reset counts as

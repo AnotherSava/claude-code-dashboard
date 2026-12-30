@@ -27,7 +27,7 @@
 //! it also suppresses thermal-emergency and low-battery sleep. A laptop left
 //! vetoed in a bag would neither sleep nor protect itself. So the hold is capped
 //! by [`Config::lid_awake_minutes`], floored by
-//! [`Config::lid_awake_battery_floor_pct`], and covered by four independent
+//! [`Config::lid_awake_battery_floor_pct`], and covered by five independent
 //! recovery paths (see "Safety" below).
 //!
 //! # Lease semantics — anchored to the lid, not to the work
