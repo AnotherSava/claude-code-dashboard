@@ -13,7 +13,7 @@ MAX_CHARS = 40_000
 MAX_LINE = 1_000
 
 
-def problems(text: str) -> list[str]:
+def _problems(text: str) -> list[str]:
     found = []
     if len(text) > MAX_CHARS:
         found.append(f"{len(text):,} characters, over the {MAX_CHARS:,} limit")
@@ -24,9 +24,9 @@ def problems(text: str) -> list[str]:
 
 
 def main() -> int:
-    path = Path(sys.argv[1]) if len(sys.argv) > 1 else Path(__file__).resolve().parents[1] / "CLAUDE.md"
+    path = Path(__file__).resolve().parents[1] / "CLAUDE.md"
     text = path.read_text(encoding="utf-8")
-    found = problems(text)
+    found = _problems(text)
     for problem in found:
         print(f"{path.name}: {problem}")
     if found:

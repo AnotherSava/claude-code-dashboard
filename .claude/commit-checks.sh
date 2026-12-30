@@ -13,9 +13,10 @@
 # the commands below identical to the ones the workflows in `.github/workflows/`
 # run — `docs.yml` for the `CLAUDE.md` size check and the figure check,
 # `build.yml` for the steps between them, in its order. If a workflow changes,
-# change this with it, and if a new workflow gates `main`, add it here too. That rule runs both ways: a check added
-# here belongs in the workflow as well, or the two disagree about what `main`
-# requires and the stricter one is whichever you happened to run.
+# change this with it, and if a new workflow gates `main`, add it here too.
+# That rule runs both ways: a check added here belongs in the workflow as well,
+# or the two disagree about what `main` requires and the stricter one is
+# whichever you happened to run.
 #
 # The conventions checker below is the one deliberate exception to that lockstep,
 # and it belongs in no workflow: it measures the machine-local conventions this
@@ -97,7 +98,7 @@ echo "==> cargo test --lib"
 # "All CI checks passed" keeps the summary line and drops the `test … FAILED`
 # line right above it, turning a failure that happened into an anonymous one.
 # A log the filter cannot reach is the only fix that does not depend on
-# remembering. `pipefail` from line 30 already covers the pipe, so the status
+# remembering. `pipefail`, set at the top, already covers the pipe, so the status
 # stays cargo's rather than tee's — and `mkdir -p` is not optional: `tmp/` is
 # gitignored, so it exists on no fresh clone, and without this the tee fails,
 # pipefail makes that the pipeline's status, and `set -e` aborts the gate right
