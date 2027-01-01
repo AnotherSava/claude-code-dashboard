@@ -612,7 +612,9 @@ fn classify_detailed(
         // `/clear` is a fact about the *persisted dialog*, which the adapter
         // never sees, so it classifies `Done` and `http_server` upgrades it
         // through `resume_is_clean`. `compact` and `fork` both carry the parent
-        // context forward and are never clean. An absent `source` is an absence
+        // context forward and are never clean; whether a compaction moves the
+        // row at all depends on what it shows, so `http_server` keeps a WAIT or
+        // a BLOCK through `kept_through_compaction`. An absent `source` is an absence
         // of evidence, which lands on `Done` like every other one.
         "SessionStart" => {
             let source = payload.get("source").and_then(|v| v.as_str()).unwrap_or("");

@@ -2207,6 +2207,12 @@ impl AppState {
         sessions.iter().find(|s| s.id == id).map(AgentSession::base_status)
     }
 
+    /// A row's main-agent state, read through any open subagent prompt.
+    pub fn base_state_of(&self, id: &str) -> Option<BaseState> {
+        let sessions = self.sessions.lock().unwrap();
+        sessions.iter().find(|s| s.id == id).map(|s| s.subagent_gate.as_ref().map_or_else(|| BaseState::capture(s), |g| g.base.clone()))
+    }
+
     /// A local row's [`AgentSession::content_at`], or `None` when no such row
     /// exists here.
     ///
@@ -4646,6 +4652,23 @@ why did this become the task?");
         state.settle_subagent_prompts("a", SettleScope::Session("sess"), 950_000).expect("settled");
         assert!(state.settle_stale_waiting("a", 950_000, 960_000), "the restored WAIT resumes its own count");
         assert_eq!(get(&state, "a").status, Status::Done);
+    }
+
+    /// What `http_server` does for a compaction on a WAIT: the base read by
+    /// `base_state_of`, written back through `apply_set`, moves nothing, its
+    /// clock included, with or without a subagent's dialog on top.
+    #[test]
+    fn rewriting_the_base_state_moves_nothing() {
+        let state = AppState::new();
+        state.apply_set(waiting_armed("a", "run tests"), 1_000, NO_CONTINUATIONS, None);
+        let base = state.base_state_of("a").expect("row");
+        state.apply_set(waiting_armed("a", "run tests"), 5_000, NO_CONTINUATIONS, None);
+        assert_eq!(state.base_state_of("a"), Some(base.clone()));
+        open(&state, "a", "agent-1", "Bash", 6_000);
+        state.apply_set(waiting_armed("a", "run tests"), 7_000, NO_CONTINUATIONS, None);
+        assert_eq!(state.base_state_of("a"), Some(base));
+        assert_eq!(get(&state, "a").status, Status::Blocked);
+        assert_eq!(state.base_state_of("missing"), None);
     }
 
     #[test]

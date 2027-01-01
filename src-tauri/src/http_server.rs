@@ -22,7 +22,7 @@ use crate::prompt_history::PromptHistoryStore;
 use crate::session_command;
 use crate::session_launcher;
 use crate::session_registry::{Activity, LiveSession, SessionRegistry};
-use crate::state::{AgentSession, AppState, BoundaryKind, SettleScope, Status};
+use crate::state::{AgentSession, AppState, BaseState, BoundaryKind, SettleScope, Status};
 use crate::sync::SyncListening;
 
 pub async fn run(app: AppHandle, port: u16) {
@@ -1555,6 +1555,18 @@ fn question_still_pending(event: &str, settling: Status, held: Option<String>) -
     (event == "Stop" && matches!(settling, Status::Done | Status::Waiting)).then_some(held).flatten()
 }
 
+/// The main agent's state a compaction's `SessionStart` leaves in place, or
+/// `None` where the adapter's DONE stands.
+///
+/// A compaction rewrites the context and nothing else: background work goes on
+/// running and a question stays unanswered, so a WAIT or a BLOCK outlives it.
+/// A `Working` row still settles DONE, since a manual `/compact` ends with no
+/// `Stop`; an auto-compact inside a running turn is promoted back by the
+/// watcher.
+fn kept_through_compaction(event: &str, source: Option<&str>, base: Option<BaseState>) -> Option<BaseState> {
+    base.filter(|b| event == "SessionStart" && source == Some("compact") && matches!(b.status, Status::Waiting | Status::Blocked))
+}
+
 /// Mutates nothing — no `apply_set`, no emit, no `SyncDirty` poke, no store
 /// write — which is also why it writes no `decision` line: every one of those
 /// tags marks a state change and the `investigate` skill replays them to
@@ -2343,6 +2355,20 @@ fn apply_event_in(app: &AppHandle, req: &EventRequest, placed: Option<String>) -
             if resume_is_clean(&req.event, source, restored.as_ref().map(|r| r.dialog.as_slice())) {
                 input.status = Status::Idle;
             }
+            if let Some(kept) = kept_through_compaction(&req.event, source, state.base_state_of(&chat_id)) {
+                tracing::info!(
+                    chat_id = %chat_id,
+                    decision = "compact_kept",
+                    kept = ?kept.status,
+                    label = %kept.label,
+                    reason = "a compaction ends neither background work nor an unanswered question",
+                    settling = ?input.status,
+                    "keeping the row's state through a compaction"
+                );
+                input.status = kept.status;
+                input.label = Some(kept.label);
+                input.waiting_backstop_armed = kept.waiting_backstop_armed;
+            }
             if let Some(label) = question_still_pending(&req.event, input.status, state.held_question(&chat_id)) {
                 tracing::info!(
                     chat_id = %chat_id,
@@ -2695,6 +2721,22 @@ mod tests {
             assert_eq!(question_still_pending("Stop", settling, held()), None, "{settling:?} keeps its own verdict");
         }
         assert_eq!(question_still_pending("StopFailure", Status::Done, held()), None);
+    }
+
+    #[test]
+    fn a_compaction_keeps_only_a_wait_or_a_block() {
+        let base = |status| Some(BaseState { status, label: "review".into(), waiting_backstop_armed: true, state_entered_at: 1_000 });
+        for status in [Status::Waiting, Status::Blocked] {
+            assert_eq!(kept_through_compaction("SessionStart", Some("compact"), base(status)), base(status), "{status:?}");
+            for source in [Some("resume"), Some("startup"), Some("clear"), Some("fork"), None] {
+                assert_eq!(kept_through_compaction("SessionStart", source, base(status)), None, "{status:?} {source:?}");
+            }
+            assert_eq!(kept_through_compaction("Stop", Some("compact"), base(status)), None, "{status:?}");
+        }
+        for status in [Status::Working, Status::Done, Status::Idle, Status::Error] {
+            assert_eq!(kept_through_compaction("SessionStart", Some("compact"), base(status)), None, "{status:?}");
+        }
+        assert_eq!(kept_through_compaction("SessionStart", Some("compact"), None), None, "no row yet");
     }
 
     #[test]

@@ -129,6 +129,10 @@ or `id`), and a `reason`:
   just before it carries the turn's own verdict. The script does not attribute a status to this line, so
   for a held row "Set by" names the older `classify` BLOCK from before the
   holding turn; look for `question_held` in the recent decisions.
+- `compact_kept` — a compaction's `SessionStart` left a WAIT or BLOCK row as it
+  was (`kept`, `label`), since a compaction ends neither background work nor an
+  unanswered question. The `classify` DONE just before it did not take effect.
+  Logs from builds without this line show such a row going to DONE instead.
 - `session_clear` / `compact_boundary` — session removed / context-compaction
   separator inserted. A `/clear` whose `SessionStart` arrived before its
   `SessionEnd` logs `session_clear` from the start; its late end then logs

@@ -90,6 +90,7 @@ The lock makes each event's writes land as a unit and orders a reap against a jo
 
 Deliberately *not* solved by splitting the row per instance: the user runs one session per folder, so two members lasting past `notifications.telegram.shared_row_alert_ms` are reported as a fault rather than served as a mode (see `notifications.rs`).
 An `AdapterOutput::Boundary` arm (from `PreCompact`) appends the same separator without ending the session and clears the row's stale `input_tokens` (watcher-only, not rewritten until the next turn) so the context gauge/alert/terminal-title suffix drop on compact instead of freezing at the pre-compact value until the user's next prompt.
+The `SessionStart` that follows a compaction (`source == "compact"`) settles `Done` in the adapter, and the pure `kept_through_compaction` puts a `Waiting` or `Blocked` row's own state back, read through any open subagent prompt by `AppState::base_state_of`; why a `Working` row still settles is under "Session starts" in [Classification](../classification#session-starts).
 
 `SessionEnd` (clear) and `PreCompact` (compact) are the authoritative boundary signals — the prior defensive `transcript_path`-rotation check and the dormant `>50%`-token-drop inference (`state.rs is_new_session`, never fired since the hook path carries no `input_tokens`) were both removed in favor of them.
 
