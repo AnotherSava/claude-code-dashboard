@@ -260,7 +260,9 @@ lines after the deploy that changed it can be read that way.
   obvious).
 
 The script matches the name against chat_ids, custom display names, and unique
-substrings, so "travel", "travel-map", or a renamed "ai-dashboard" all resolve.
+substrings, so "travel", "travel-map", or a renamed "ai-dashboard" all resolve. A live
+row is preferred over one whose session has ended; when that passes over a closed
+row, the first line of the output names it.
 
 ### 2. Read the decision trail
 

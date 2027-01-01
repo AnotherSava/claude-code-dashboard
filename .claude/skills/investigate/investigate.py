@@ -227,14 +227,28 @@ def list_mode(trails, aliases):
         print("(no active agents in the decision log)")
 
 
-def resolve(name, trails, aliases):
-    if name in trails:
+def match(name, agents, aliases):
+    if name in agents:
         return name
     rev = {v: k for k, v in aliases.items()}  # display-name -> chat_id
-    if name in rev and rev[name] in trails:
+    if rev.get(name) in agents:
         return rev[name]
-    matches = [a for a in trails if name.lower() in a.lower()]
+    matches = [a for a in agents if name.lower() in a.lower()]
     return matches[0] if len(matches) == 1 else None
+
+
+def resolve(name, trails, aliases):
+    """The agent `name` means, and the closed one it was preferred over, or None.
+
+    A live row wins over a closed one even on a weaker match: a project renamed
+    from `foo` to `foo-bar` leaves a closed `foo` in the log for good, and that
+    row would otherwise answer every question about `foo`."""
+    live = {agent for agent, trail in trails.items() if current(trail)[0] != "(cleared)"}
+    found = match(name, live, aliases)
+    closed = match(name, set(trails), aliases)
+    if found is None:
+        return closed, None
+    return found, closed if closed not in live else None
 
 
 def explain(agent, trails, aliases):
@@ -287,11 +301,13 @@ def main():
     if not name:
         list_mode(trails, aliases)
         return
-    agent = resolve(name, trails, aliases)
+    agent, closed = resolve(name, trails, aliases)
     if not agent:
         print(f"No agent matching '{name}'. Active agents:\n")
         list_mode(trails, aliases)
         return
+    if closed:
+        print(f"Note: '{closed}' also matches, but its session has ended; explaining the live '{agent}'.\n")
     explain(agent, trails, aliases)
 
 
