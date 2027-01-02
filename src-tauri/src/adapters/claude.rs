@@ -467,14 +467,11 @@ fn classify_stop(payload: &Value, rules: QuestionRules, marker_template: &str) -
     let final_text = final_reply(payload, marker_template);
 
     if let Some(text) = final_text.as_deref() {
-        if let Some(rule) = question_reason(text, rules) {
+        if let Some((rule, evidence)) = question_reason(text, rules) {
             return Classification::new(
                 Status::Blocked,
                 Some("has a question".into()),
-                // Snippet the note-stripped text so the log shows the matched
-                // question, not a trailing housekeeping `Note:` that would read
-                // as if it (not the real hand-back) triggered the block.
-                format!("turn ended on a question [{rule}]: \"{}\"", evidence_snippet(strip_trailing_notes(text, rules))),
+                format!("turn ended on a question [{rule}]: \"{evidence}\""),
             );
         }
     }
@@ -834,8 +831,10 @@ fn opens_with_benign_offer(sentence: &str, benign_openers: &[String]) -> bool {
 /// `?` (possibly after a trailing option list); the last paragraph contains a
 /// known hand-back phrase (permission-seeking or a direct second-person
 /// question); the last paragraph issues a hand-back request for input
-/// (`Paste …` / `Please provide …` / `Confirm …` / `Reply …`); or the last paragraph
-/// *opens* with a question that a concluding statement then follows.
+/// (`Paste …` / `Please provide …` / `Confirm …` / `Reply …`); any paragraph asks
+/// for the go-ahead (`Reply go to …`, `…, or reply go …`); the last paragraph
+/// *opens* with a question that a concluding statement then follows; or a question
+/// stands just above a closing paragraph on what happens once it is answered.
 ///
 /// Test-only wrapper over [`question_reason`] — production code calls
 /// `question_reason` directly (it needs the matched-rule string for the decision
@@ -845,15 +844,15 @@ pub(crate) fn is_a_question(text: &str, rules: QuestionRules) -> bool {
     question_reason(text, rules).is_some()
 }
 
-/// Like [`is_a_question`] but returns *which* rule fired (or `None` when the
-/// text reads as a plain statement). The matched-rule string is recorded in the
-/// decision log so an investigation can see why a turn was judged a question
+/// Like [`is_a_question`] but returns *which* rule fired and a quote of the text
+/// it judged (or `None` when the text reads as a plain statement). Both go into
+/// the decision log so an investigation can see why a turn was judged a question
 /// without re-running the heuristics or reading the transcript.
 ///
 /// Trailing `Note:` housekeeping paragraphs are peeled first (see
 /// [`strip_trailing_notes`]) so a caveat appended after the real closing
-/// question doesn't mask it.
-pub(crate) fn question_reason(text: &str, rules: QuestionRules) -> Option<&'static str> {
+/// question doesn't mask it, and isn't quoted as if it had triggered the block.
+pub(crate) fn question_reason(text: &str, rules: QuestionRules) -> Option<(&'static str, String)> {
     question_reason_core(strip_trailing_notes(text, rules), rules)
 }
 
@@ -884,7 +883,8 @@ fn strip_trailing_notes<'a>(text: &'a str, rules: QuestionRules) -> &'a str {
 
 /// The hand-back heuristics proper, run on text that [`question_reason`] has
 /// already stripped of trailing notes.
-fn question_reason_core(text: &str, rules: QuestionRules) -> Option<&'static str> {
+fn question_reason_core(text: &str, rules: QuestionRules) -> Option<(&'static str, String)> {
+    let on_tail = |rule| Some((rule, evidence_snippet(text)));
     let plain = strip_markdown(text);
     let effective = strip_trailing_options(&plain);
     let is_benign_closer = {
@@ -894,7 +894,7 @@ fn question_reason_core(text: &str, rules: QuestionRules) -> Option<&'static str
     if effective.ends_with('?') {
         let is_benign_offer = opens_with_benign_offer(final_sentence(effective), rules.openers);
         if !is_benign_closer && !is_benign_offer {
-            return Some("text ends with '?'");
+            return on_tail("text ends with '?'");
         }
     }
     // A benign closer is an optional sign-off ("…, or are you good?"): excuse its
@@ -903,16 +903,19 @@ fn question_reason_core(text: &str, rules: QuestionRules) -> Option<&'static str
     // ask in an *earlier* sentence still awaits, so scan with that sentence removed.
     let scan = if is_benign_closer { strip_final_sentence(&plain) } else { plain.clone() };
     if has_permission_seeking_question(&scan) {
-        return Some("permission-seeking phrase before a '?'");
+        return on_tail("permission-seeking phrase before a '?'");
     }
     if has_handback_request(&scan) {
-        return Some("sentence-initial hand-back request");
+        return on_tail("sentence-initial hand-back request");
+    }
+    if let Some(request) = go_ahead_request(&scan) {
+        return Some(("go-ahead request in any paragraph", evidence_head(request)));
     }
     if last_paragraph_opens_with_question(&scan, rules) {
-        return Some("last paragraph opens with a question");
+        return on_tail("last paragraph opens with a question");
     }
     if handback_before_trailing_outro(&scan, rules) {
-        return Some("hand-back question before a trailing outro");
+        return on_tail("hand-back question before a trailing outro");
     }
     None
 }
@@ -929,18 +932,30 @@ fn strip_final_sentence(text: &str) -> String {
     }
 }
 
-/// A short single-line tail of assistant text for the decision log. The
-/// hand-back is at the end of a message, so the *tail* is kept; chrome is
-/// stripped via [`clean_prompt`] and the result capped so the log stays compact.
+/// How many characters of assistant text a decision-log quote keeps.
+const EVIDENCE_MAX: usize = 160;
+
+/// A short single-line tail of assistant text for the decision log: a hand-back
+/// is normally at the end of a message. Chrome is stripped via [`clean_prompt`]
+/// and the result capped so the log stays compact.
 pub(crate) fn evidence_snippet(text: &str) -> String {
-    const MAX: usize = 160;
     let cleaned = clean_prompt(text);
     let chars: Vec<char> = cleaned.chars().collect();
-    if chars.len() <= MAX {
+    if chars.len() <= EVIDENCE_MAX {
         cleaned
     } else {
-        let tail: String = chars[chars.len() - MAX..].iter().collect();
+        let tail: String = chars[chars.len() - EVIDENCE_MAX..].iter().collect();
         format!("…{tail}")
+    }
+}
+
+/// The counterpart of [`evidence_snippet`] for a request matched at the start of
+/// `text`, which the paragraphs after it would push out of a tail.
+fn evidence_head(text: &str) -> String {
+    let cleaned = clean_prompt(text);
+    match cleaned.char_indices().nth(EVIDENCE_MAX) {
+        Some((cut, _)) => format!("{}…", &cleaned[..cut]),
+        None => cleaned,
     }
 }
 
@@ -1044,6 +1059,39 @@ fn has_handback_request(text: &str) -> bool {
             let s = sentence.trim_start();
             HANDBACK_OPENERS.iter().any(|opener| s.starts_with(opener))
         })
+}
+
+/// What leads into the `/wrap-up` prompt when an agent rewords it mid-sentence:
+/// "Press Copy answer and paste it here or …", "If you'd rather answer in chat,
+/// …", "To answer in chat instead: …", "You can also …". A report's "it asked you
+/// to reply `go` to take every recommendation" has none of them.
+const GO_AHEAD_LEAD_INS: &[&str] = &[" or ", ", ", ": ", "you can also "];
+
+/// The `/wrap-up` summary's prompt, "Reply `go` to take every recommendation …",
+/// returned as the rest of `text` from that request on. It waits on the user
+/// wherever it stands, so every paragraph is searched: agents follow it with a
+/// paragraph on what the push covers or how to answer on the page. It counts
+/// where it opens a sentence or line, as the second way to answer ("…, or reply
+/// `go` (`hold` holds back the push)"), or, in the prompt's own words, after one
+/// of [`GO_AHEAD_LEAD_INS`]. The wider "Reply `fix` to have me …" above the last
+/// paragraph is usually an optional offer in a finished report, and a bare
+/// `reply ` also opens list items such as "Reply to issue 8".
+fn go_ahead_request(text: &str) -> Option<&str> {
+    // ASCII lowercasing keeps byte offsets valid in `text`.
+    let lower = text.to_ascii_lowercase();
+    lower
+        .match_indices("reply go ")
+        .map(|(at, _)| at)
+        .find(|&at| {
+            let (before, request) = lower.split_at(at);
+            let line = before.trim_end_matches(|c: char| c != '\n' && c.is_whitespace());
+            let opens_sentence = line.is_empty() || line.ends_with(['.', '!', '?', '\n']);
+            (opens_sentence && request.starts_with("reply go to "))
+                || before.ends_with(", or ")
+                || (request.starts_with("reply go to take every recommendation")
+                    && GO_AHEAD_LEAD_INS.iter().any(|lead_in| before.ends_with(lead_in)))
+        })
+        .map(|at| &text[at..])
 }
 
 /// First-person openers that announce the agent is about to act itself rather
@@ -1667,16 +1715,17 @@ mod tests {
 
     #[test]
     fn question_reason_names_the_matched_rule() {
-        assert_eq!(question_reason("Should I proceed?", NO_RULES), Some("text ends with '?'"));
+        let rule_for = |text| question_reason(text, NO_RULES).map(|(rule, _)| rule);
+        assert_eq!(rule_for("Should I proceed?"), Some("text ends with '?'"));
         assert_eq!(
-            question_reason("Want me to add that? The plan continues here.", NO_RULES),
+            rule_for("Want me to add that? The plan continues here."),
             Some("permission-seeking phrase before a '?'"),
         );
         assert_eq!(
-            question_reason("Paste the full error output here.", NO_RULES),
+            rule_for("Paste the full error output here."),
             Some("sentence-initial hand-back request"),
         );
-        assert_eq!(question_reason("All done. Everything passed.", NO_RULES), None);
+        assert_eq!(rule_for("All done. Everything passed."), None);
     }
 
     #[test]
@@ -2213,6 +2262,48 @@ mod tests {
             "Looks good to you? The migration is ready.",
             NO_RULES
         ));
+    }
+
+    // ----- go-ahead request in any paragraph -----
+
+    #[test]
+    fn go_ahead_request_above_closing_paragraphs_is_a_question() {
+        let prompt = "Reply `go` to take every recommendation and commit and push, or override by item:\n`memo C3 M1`, `hold` (everything but the push).\nAnything you do not name keeps its recommendation.";
+        let push = "This pushes three commits, plus a fourth for R1, to `main` on GitHub.";
+        let (rule, evidence) = question_reason(&format!("The review is finished.\n\n{prompt}\n\n{push}"), NO_RULES).unwrap();
+        assert_eq!(rule, "go-ahead request in any paragraph");
+        assert!(evidence.starts_with("Reply go to take every recommendation"), "the log quotes the request: {evidence}");
+        assert!(evidence.ends_with('…') && evidence.chars().count() <= 161, "{evidence}");
+        assert!(is_a_question(&format!("{prompt}\n\n- C3: server maintenance.\n\n{push}"), NO_RULES));
+    }
+
+    #[test]
+    fn reworded_go_ahead_request_is_a_question() {
+        for request in [
+            "Press Copy answer on the page and paste it here, or reply `go` to take every recommendation and commit and push.",
+            "Press Copy answer on the page and paste it here or reply `go` to take every recommendation.",
+            "Press Copy answer on the page and paste it here, or reply `go` in chat to take every recommendation, commit and push.",
+            "Press Copy answer there and paste it here, or reply `go` (`hold` holds back the push).",
+            "If you'd rather answer in chat, reply `go` to take every recommendation and commit and push.",
+            "To answer in chat instead: reply `go` to take every recommendation, commit and push.",
+            "You can also reply `go` to take every recommendation, commit and push, or `hold` to commit only.",
+        ] {
+            assert!(is_a_question(request, NO_RULES), "{request}");
+            assert!(is_a_question(&format!("{request}\n\nThis pushes three commits."), NO_RULES), "{request}");
+        }
+    }
+
+    #[test]
+    fn other_replies_above_the_last_paragraph_are_not_a_question() {
+        for earlier in [
+            "Reply `fix` to have me add it.",
+            "Reply `deploy` if you want it anyway.",
+            "Open memos:\n8. Reply to issue 8 about achievements",
+            "You can reply go to skip it.",
+            "Its final message asked you to reply `go` to take every recommendation.",
+        ] {
+            assert!(!is_a_question(&format!("{earlier}\n\nThis section is finished."), NO_RULES), "{earlier}");
+        }
     }
 
     // ----- hand-back question before a trailing outro -----
