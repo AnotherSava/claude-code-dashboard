@@ -23,7 +23,7 @@
           "ROW ORDER is decided by `session_sort` and `group_by_host` (commands::sort_rows), applied to the display snapshot. A build you deploy defaults to `name` and the downloadable app to `recent_update`, so a re-shoot from a local deploy lists the rows alphabetically where frames taken before the sort existed show them in arrival order. Nothing in the frame claims an order, so either is a true picture; set the order deliberately rather than leaving it to the build."
         ]
       },
-      "verifiedAt": "80f942d"
+      "verifiedAt": "8977db2"
     },
     {
       "id": "hero-macos",
@@ -50,7 +50,7 @@
           "ROW ORDER is decided by `session_sort` and `group_by_host` (commands::sort_rows), applied to the display snapshot. A build you deploy defaults to `name` and the downloadable app to `recent_update`, so a re-shoot from a local deploy lists the rows alphabetically where frames taken before the sort existed show them in arrival order. Nothing in the frame claims an order, so either is a true picture; set the order deliberately rather than leaving it to the build."
         ]
       },
-      "verifiedAt": "80f942d"
+      "verifiedAt": "8977db2"
     },
     {
       "id": "compact-mode-windows",
